@@ -98,17 +98,17 @@ func _draw() -> void:
 	else:
 		cam.y = (map_px.y - vp.y) * 0.5
 
-	var x0 := maxi(0, int(cam.x / TILE))
-	var y0 := maxi(0, int(cam.y / TILE))
-	var x1 := mini(game.map_w, int((cam.x + vp.x) / TILE) + 2)
-	var y1 := mini(game.map_h, int((cam.y + vp.y) / TILE) + 2)
+	var x0: int = maxi(0, int(cam.x / TILE))
+	var y0: int = maxi(0, int(cam.y / TILE))
+	var x1: int = mini(game.map_w, int((cam.x + vp.x) / TILE) + 2)
+	var y1: int = mini(game.map_h, int((cam.y + vp.y) / TILE) + 2)
 
 	# --- tiles ---
 	for y in range(y0, y1):
 		for x in range(x0, x1):
 			if not game.is_explored(x, y):
 				continue
-			var t := game.tile_at(x, y)
+			var t: int = game.tile_at(x, y)
 			var col: Color = COL_WALL
 			if t == DungeonGenScript.TILE_FLOOR:
 				col = COL_FLOOR

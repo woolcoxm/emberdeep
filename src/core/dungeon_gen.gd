@@ -162,7 +162,7 @@ static func _carve_corridor(tiles: PackedInt32Array, a: Vector2i, b: Vector2i, r
 		_carve_v(tiles, a.y, b.y, b.x)
 	else:
 		_carve_v(tiles, a.y, b.y, a.x)
-		_carve_h(tiles, a.x, b.x, b.x)
+		_carve_h(tiles, a.x, b.x, b.y)
 
 
 static func _carve_h(tiles: PackedInt32Array, x1: int, x2: int, y: int) -> void:

@@ -246,8 +246,8 @@ func run_enemy_phase() -> void:
 
 
 func _enemy_act(e: EntityScript) -> void:
-	var dx := player.x - e.x
-	var dy := player.y - e.y
+	var dx: int = player.x - e.x
+	var dy: int = player.y - e.y
 	if absi(dx) + absi(dy) == 1:
 		# Adjacent: attack instead of moving.
 		player.hp -= e.damage
@@ -268,16 +268,16 @@ func _enemy_act(e: EntityScript) -> void:
 		if rng.randf() < 0.25:
 			var dirs: Array[Vector2i] = [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]
 			var d: Vector2i = dirs[rng.randi_range(0, 3)]
-			var nx := e.x + d.x
-			var ny := e.y + d.y
+			var nx: int = e.x + d.x
+			var ny: int = e.y + d.y
 			if is_walkable(nx, ny) and enemy_at(nx, ny) == null:
 				e.x = nx
 				e.y = ny
 
 
 func _step_toward(e: EntityScript, dx: int, dy: int) -> Vector2i:
-	var sx := signi(dx)
-	var sy := signi(dy)
+	var sx: int = signi(dx)
+	var sy: int = signi(dy)
 	var cands: Array[Vector2i] = []
 	if absi(dx) >= absi(dy):
 		if sx != 0:
@@ -290,8 +290,8 @@ func _step_toward(e: EntityScript, dx: int, dy: int) -> Vector2i:
 		if sx != 0:
 			cands.append(Vector2i(sx, 0))
 	for c in cands:
-		var nx := e.x + c.x
-		var ny := e.y + c.y
+		var nx: int = e.x + c.x
+		var ny: int = e.y + c.y
 		if not is_walkable(nx, ny):
 			continue
 		if enemy_at(nx, ny) != null:

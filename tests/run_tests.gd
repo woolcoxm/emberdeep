@@ -67,7 +67,7 @@ func _check(cond: bool, name: String) -> bool:
 # Controlled-map helper: a single horizontal corridor, everything else wall.
 # --------------------------------------------------------------------------
 
-func _corridor_game(p_seed: int = 1):
+func _corridor_game(p_seed: int = 1) -> RogueGame:
 	var g = RogueGame.new(p_seed)
 	g.tiles.fill(DungeonGen.TILE_WALL)
 	for x in range(1, 41):
@@ -81,7 +81,7 @@ func _corridor_game(p_seed: int = 1):
 	return g
 
 
-func _make_enemy(g, kind: String, x: int, y: int):
+func _make_enemy(g, kind: String, x: int, y: int) -> EntityScript:
 	var st: Dictionary = RogueGame.ENEMY_STATS[kind]
 	var e = EntityScript.new(9000 + g.enemies.size(), kind, st["display_name"], x, y, st["hp"], st["damage"])
 	g.enemies.append(e)
@@ -134,7 +134,7 @@ func test_generation(n: int) -> void:
 
 		# determinism of the generator itself
 		var res2 := DungeonGen.generate(s, floor_num)
-		if res2["tiles"].hash() != tiles.hash():
+		if not _tiles_equal(res2["tiles"], tiles):
 			gen_nondet += 1
 
 	_check(bad_room_count == 0, "every seed produces >= 2 rooms (%d seeds)" % n)
@@ -195,24 +195,24 @@ func test_boss_composition() -> void:
 func test_movement_rules() -> void:
 	_test_name = "movement"
 	var g = _corridor_game()
-	var t0 := g.turn
+	var t0: int = g.turn
 
 	_check(g.try_move(1, 0), "moving along corridor consumes a turn")
 	_check(g.player.x == 3 and g.turn == t0 + 1, "player moved and turn advanced")
 
 	# bumping a wall must NOT consume a turn
-	var t1 := g.turn
+	var t1: int = g.turn
 	_check(not g.try_move(0, -1), "moving into wall returns false")
 	_check(g.turn == t1 and g.player.x == 3 and g.player.y == 5, "wall bump consumes no turn, no position change")
 
 	# map edge: corridor starts at x=1, so moving west from x=1 hits wall
 	g.player.x = 1
-	var t2 := g.turn
+	var t2: int = g.turn
 	_check(not g.try_move(-1, 0), "moving off the map edge returns false")
 	_check(g.turn == t2, "map-edge bump consumes no turn")
 
 	# wait consumes a turn without moving
-	var t3 := g.turn
+	var t3: int = g.turn
 	_check(g.wait_turn(), "wait consumes a turn")
 	_check(g.turn == t3 + 1 and g.player.x == 1, "wait does not move the player")
 
@@ -246,7 +246,7 @@ func test_combat() -> void:
 	_check(g2.player.hp == 0, "player hp clamped to 0")
 
 	# actions refused after game over
-	var t := g2.turn
+	var t: int = g2.turn
 	_check(not g2.try_move(1, 0) and not g2.wait_turn() and not g2.drink_potion(), "no actions accepted after game over")
 	_check(g2.turn == t, "turn counter frozen after game over")
 
@@ -257,14 +257,14 @@ func test_items() -> void:
 
 	# potion pickup by walking over it
 	g.items_on_floor.append({"kind": "potion", "x": 3, "y": 5})
-	var pot_before := g.potions
+	var pot_before: int = g.potions
 	g.try_move(1, 0)
 	_check(g.potions == pot_before + 1, "walking over a potion picks it up")
 	_check(g.items_on_floor.is_empty(), "picked-up item removed from floor")
 
 	# amulet pickup: permanent damage bonus
 	g.items_on_floor.append({"kind": "amulet", "x": 4, "y": 5})
-	var dmg_before := g.player_attack_damage()
+	var dmg_before: int = g.player_attack_damage()
 	g.try_move(1, 0)
 	_check(g.amulets == 1, "amulet counted")
 	_check(g.player_attack_damage() == dmg_before + 1, "amulet grants +1 damage permanently")
@@ -272,7 +272,7 @@ func test_items() -> void:
 	# drinking: heal capped at max hp
 	g.player.hp = 5
 	g.potions = 2
-	var t := g.turn
+	var t: int = g.turn
 	g.drink_potion()
 	_check(g.player.hp == 17 and g.potions == 1, "potion heals 12 and is consumed")
 	_check(g.turn == t + 1, "drinking consumes a turn")
@@ -281,7 +281,7 @@ func test_items() -> void:
 	g.drink_potion()
 	_check(g.player.hp == 30, "heal capped at max hp")
 
-	var t2 := g.turn
+	var t2: int = g.turn
 	_check(not g.drink_potion(), "drinking with no potions returns false")
 	_check(g.turn == t2, "failed drink consumes no turn")
 	g.potions = 1
@@ -293,12 +293,12 @@ func test_stairs_and_win() -> void:
 	var g = _corridor_game(4)
 
 	# descend without stairs
-	var t := g.turn
+	var t: int = g.turn
 	_check(not g.descend(), "descend with no stairs here returns false")
 	_check(g.turn == t and g.floor_num == 1, "failed descend changes nothing")
 
-	# put stairs under the player's next step
-	g.tiles[5 * DungeonGen.MAP_W + 4] = DungeonGen.TILE_STAIRS
+	# put stairs directly under the player's next step (player is at x=2)
+	g.tiles[5 * DungeonGen.MAP_W + 3] = DungeonGen.TILE_STAIRS
 	g.try_move(1, 0)
 	_check(g.on_stairs, "stepping onto stairs sets on_stairs")
 	_check(g.descend(), "descend works on stairs")
@@ -548,22 +548,22 @@ func _bot_turn(g) -> void:
 	var target = null
 	var best := 999999
 	for e in g.enemies:
-		var d := absi(e.x - g.player.x) + absi(e.y - g.player.y)
+		var d: int = absi(e.x - g.player.x) + absi(e.y - g.player.y)
 		if d < best:
 			best = d
 			target = e
 	if target != null and best <= 4:
 		if best == 1:
-			var dx := target.x - g.player.x
-			var dy := target.y - g.player.y
+			var dx: int = target.x - g.player.x
+			var dy: int = target.y - g.player.y
 			g.try_move(signi(dx), signi(dy))
-		else:
-			var step := _greedy_step(g, target)
-			if step.x != 0 or step.y != 0:
-				g.try_move(step.x, step.y)
-			else:
-				g.wait_turn()
-		return
+			return
+		var step := _greedy_step(g, target)
+		if step.x != 0 or step.y != 0:
+			g.try_move(step.x, step.y)
+			return
+		# Greedy step blocked (e.g. enemy diagonal across a wall corner):
+		# don't freeze — fall through to pathing around the obstacle.
 
 	# otherwise path to the stairs, treating enemies as blocked
 	var blocked := {}
@@ -571,7 +571,7 @@ func _bot_turn(g) -> void:
 		blocked[Vector2i(e.x, e.y)] = true
 	var path := _bfs_path(g, Vector2i(g.player.x, g.player.y), g.stairs_pos, blocked)
 	if path.size() >= 2:
-		var d := path[1] - path[0]
+		var d: Vector2i = path[1] - path[0]
 		g.try_move(d.x, d.y)
 		return
 
@@ -589,8 +589,8 @@ func _bot_turn(g) -> void:
 
 
 func _greedy_step(g, target) -> Vector2i:
-	var dx := target.x - g.player.x
-	var dy := target.y - g.player.y
+	var dx: int = target.x - g.player.x
+	var dy: int = target.y - g.player.y
 	var sx := signi(dx)
 	var sy := signi(dy)
 	var cands: Array[Vector2i] = []
@@ -635,6 +635,15 @@ func _bfs_path(g, from: Vector2i, to: Vector2i, blocked: Dictionary) -> Array:
 				return path
 			queue.append(q)
 	return []
+
+
+func _tiles_equal(a: PackedInt32Array, b: PackedInt32Array) -> bool:
+	if a.size() != b.size():
+		return false
+	for i in range(a.size()):
+		if a[i] != b[i]:
+			return false
+	return true
 
 
 func _bfs_reachable(tiles: PackedInt32Array, w: int, h: int, start: Vector2i) -> Dictionary:
