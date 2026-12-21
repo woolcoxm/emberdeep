@@ -28,7 +28,7 @@ var _font: Font
 
 
 func _ready() -> void:
-	_font = get_theme_default_font()
+	_font = ThemeDB.fallback_font
 	var s := -1
 	for arg in OS.get_cmdline_args():
 		if arg.begins_with("--seed="):
@@ -146,31 +146,34 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2(game.player.x * TILE, game.player.y * TILE) - cam + Vector2(TILE * 0.2, TILE * 0.2), Vector2(TILE * 0.6, TILE * 0.6)), COL_PLAYER, true)
 
 	# --- HUD: top bar ---
+	# NOTE: Godot 4.8 signature (probed via ClassDB, see scripts/probe2.gd):
+	# draw_string(font, pos, text, alignment, width, font_size, modulate, ...)
 	draw_rect(Rect2(Vector2.ZERO, Vector2(vp.x, 54)), Color(0, 0, 0, 0.55), true)
-	draw_string(Vector2(12, 22), "EMBERDEEP", COL_STAIRS, _font)
+	draw_string(_font, Vector2(12, 22), "EMBERDEEP", HORIZONTAL_ALIGNMENT_LEFT, -1.0, 16, COL_STAIRS)
 	var hp_frac := float(game.player.hp) / float(game.player.max_hp)
 	var hp_col: Color = COL_HP_OK if hp_frac > 0.34 else COL_HP_LOW
 	draw_rect(Rect2(Vector2(140, 10), Vector2(180, 14)), Color8(40, 10, 10), true)
 	draw_rect(Rect2(Vector2(140, 10), Vector2(180 * hp_frac, 14)), hp_col, true)
-	draw_string(Vector2(140, 42), "HP %d/%d" % [game.player.hp, game.player.max_hp], Color.WHITE, _font)
-	draw_string(Vector2(340, 22), "Floor %d/%d" % [game.floor_num, RogueGameScript.MAX_FLOOR], Color.WHITE, _font)
-	draw_string(Vector2(460, 22), "Turn %d" % game.turn, Color.WHITE, _font)
-	draw_string(Vector2(560, 22), "Potions %d · Amulets %d · Damage %d" % [game.potions, game.amulets, game.player_attack_damage()], Color.WHITE, _font)
-	draw_string(Vector2(vp.x - 220, 22), "Seed %d" % game.seed_value, Color8(160, 150, 170), _font)
+	draw_string(_font, Vector2(140, 42), "HP %d/%d" % [game.player.hp, game.player.max_hp], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color.WHITE)
+	draw_string(_font, Vector2(340, 22), "Floor %d/%d" % [game.floor_num, RogueGameScript.MAX_FLOOR], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 16, Color.WHITE)
+	draw_string(_font, Vector2(460, 22), "Turn %d" % game.turn, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 16, Color.WHITE)
+	draw_string(_font, Vector2(560, 22), "Potions %d · Amulets %d · Damage %d" % [game.potions, game.amulets, game.player_attack_damage()], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 15, Color.WHITE)
+	draw_string(_font, Vector2(vp.x - 300, 22), "Seed %d" % game.seed_value, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color8(160, 150, 170))
 
 	# --- message log (bottom) ---
 	var log_start := maxi(0, game.log_lines.size() - 6)
 	var ly := vp.y - 16.0
 	for i in range(game.log_lines.size() - 1, log_start - 1, -1):
-		draw_string(Vector2(12, ly), game.log_lines[i], Color8(220, 210, 230), _font)
+		draw_string(_font, Vector2(12, ly), game.log_lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color8(220, 210, 230))
 		ly -= 18.0
 
-	# --- descend hint ---
+	# --- descend hint (properly centered via alignment+width) ---
 	if game.on_stairs and not game.game_over:
 		var hint := "Press ENTER to descend to floor %d" % (game.floor_num + 1)
 		if game.floor_num >= RogueGameScript.MAX_FLOOR:
 			hint = "Press ENTER to claim the Emberdeep"
-		draw_string(Vector2(vp.x * 0.5 - hint.length() * 4.2, vp.y * 0.5), hint, COL_STAIRS, _font)
+		draw_rect(Rect2(Vector2(0, vp.y * 0.5 - 14), Vector2(vp.x, 30)), Color(0, 0, 0, 0.5), true)
+		draw_string(_font, Vector2(vp.x * 0.5, vp.y * 0.5 + 6), hint, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 16, COL_STAIRS)
 
 	# --- game over overlay ---
 	if game.game_over:
@@ -178,8 +181,8 @@ func _draw() -> void:
 		var title := "YOU CLAIMED THE EMBERDEEP"
 		if not game.won:
 			title = "YOU DIED"
-		draw_string(Vector2(vp.x * 0.5 - title.length() * 6.0, vp.y * 0.42), title, COL_STAIRS if game.won else COL_HP_LOW, _font)
+		var title_col: Color = COL_STAIRS if game.won else COL_HP_LOW
+		draw_string(_font, Vector2(vp.x * 0.5, vp.y * 0.44), title, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 32, title_col)
 		var stats := "Floor %d · Turn %d · Seed %d · Amulets %d" % [game.floor_num, game.turn, game.seed_value, game.amulets]
-		draw_string(Vector2(vp.x * 0.5 - stats.length() * 4.2, vp.y * 0.5), stats, Color.WHITE, _font)
-		var prompt := "Press R for a new run · ESC to quit"
-		draw_string(Vector2(vp.x * 0.5 - prompt.length() * 4.2, vp.y * 0.56), prompt, Color8(180, 170, 190), _font)
+		draw_string(_font, Vector2(vp.x * 0.5, vp.y * 0.54), stats, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 16, Color.WHITE)
+		draw_string(_font, Vector2(vp.x * 0.5, vp.y * 0.60), "Press R for a new run · ESC to quit", HORIZONTAL_ALIGNMENT_CENTER, vp.x, 14, Color8(180, 170, 190))
