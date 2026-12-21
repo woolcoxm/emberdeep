@@ -11,7 +11,8 @@ const EntityScript := preload("res://src/core/entity.gd")
 const MAX_FLOOR := 10
 const VISION_RADIUS := 7
 const AGGRO_RANGE := 8
-const POTION_HEAL := 12
+const POTION_HEAL := 15
+const STAIR_HEAL := 10
 const PLAYER_MAX_HP := 30
 const PLAYER_BASE_DAMAGE := 5
 const DROP_CHANCE := 0.25
@@ -210,6 +211,10 @@ func descend() -> bool:
 		return true
 	_build_floor(floor_num + 1)
 	add_log("You descend the stairs...")
+	var healed := mini(STAIR_HEAL, player.max_hp - player.hp)
+	if healed > 0:
+		player.hp += healed
+		add_log("You catch your breath on the stairs. +%d HP." % healed)
 	return true
 
 

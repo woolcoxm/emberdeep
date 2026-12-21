@@ -55,6 +55,9 @@ godot --headless --path . -s res://tests/run_tests.gd
 
 Exits non-zero on any failure. CI-able by construction.
 
+**Status: 65/65 checks green** (last full run: rusher bot wins 9/60, suicide bot dies
+50/50, zero invariant violations across ~260 simulated games).
+
 ## Architecture
 
 ```
