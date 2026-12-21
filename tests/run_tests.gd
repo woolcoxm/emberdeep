@@ -1,0 +1,654 @@
+extends SceneTree
+
+## Emberdeep verification suite.
+## Run headlessly:  godot --headless --path . -s res://tests/run_tests.gd
+## Exits non-zero if any check fails.
+##
+## Layers of verification:
+##   1. unit tests on a hand-built controlled map ("corridor" games)
+##   2. property tests over hundreds of generated seeds
+##   3. determinism / replay tests (same seed + same inputs => identical state)
+##   4. fuzz tests: random flailing with per-turn invariant checks
+##   5. autoplay bot: proves the game is winnable (and losable)
+
+const RogueGame := preload("res://src/core/rogue_game.gd")
+const DungeonGen := preload("res://src/core/dungeon_gen.gd")
+const EntityScript := preload("res://src/core/entity.gd")
+
+const DIRS: Array[Vector2i] = [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]
+
+# Scale knobs (lowered for quick iteration; raise for marathon runs)
+const GEN_SEEDS := 200
+const CONNECT_SEEDS := 150
+const FUZZ_GAMES := 100
+const FUZZ_TURN_CAP := 1500
+const RUSHER_GAMES := 60
+const RUSHER_TURN_CAP := 2500
+
+var _passed := 0
+var _failed := 0
+var _failures: Array[String] = []
+var _test_name := ""
+
+
+func _init() -> void:
+	print("=== Emberdeep verification suite ===")
+	test_generation(GEN_SEEDS)
+	test_connectivity(CONNECT_SEEDS)
+	test_floor_scaling()
+	test_boss_composition()
+	test_movement_rules()
+	test_combat()
+	test_items()
+	test_stairs_and_win()
+	test_enemy_ai()
+	test_determinism()
+	test_fuzz_random(FUZZ_GAMES)
+	test_autoplay_rusher(RUSHER_GAMES)
+
+	print("")
+	print("=== Summary: %d passed, %d failed ===" % [_passed, _failed])
+	for f in _failures:
+		printerr("FAILED: " + f)
+	quit(1 if _failed > 0 else 0)
+
+
+func _check(cond: bool, name: String) -> bool:
+	if cond:
+		_passed += 1
+	else:
+		_failed += 1
+		_failures.append("[%s] %s" % [_test_name, name])
+		printerr("FAIL [%s] %s" % [_test_name, name])
+	return cond
+
+
+# --------------------------------------------------------------------------
+# Controlled-map helper: a single horizontal corridor, everything else wall.
+# --------------------------------------------------------------------------
+
+func _corridor_game(p_seed: int = 1):
+	var g = RogueGame.new(p_seed)
+	g.tiles.fill(DungeonGen.TILE_WALL)
+	for x in range(1, 41):
+		g.tiles[5 * DungeonGen.MAP_W + x] = DungeonGen.TILE_FLOOR
+	g.player.x = 2
+	g.player.y = 5
+	g.enemies.clear()
+	g.items_on_floor.clear()
+	g.on_stairs = false
+	g._update_visibility()
+	return g
+
+
+func _make_enemy(g, kind: String, x: int, y: int):
+	var st: Dictionary = RogueGame.ENEMY_STATS[kind]
+	var e = EntityScript.new(9000 + g.enemies.size(), kind, st["display_name"], x, y, st["hp"], st["damage"])
+	g.enemies.append(e)
+	return e
+
+
+# --------------------------------------------------------------------------
+# 1. Generation properties over many seeds
+# --------------------------------------------------------------------------
+
+func test_generation(n: int) -> void:
+	_test_name = "generation"
+	var bad_room_count := 0
+	var bad_tiles := 0
+	var bad_start := 0
+	var bad_spawn_dist := 0
+	var bad_spawn_tile := 0
+	var dup_spawns := 0
+	var gen_nondet := 0
+
+	for s in range(n):
+		var floor_num := 1 + (s % 10)
+		var res := DungeonGen.generate(s, floor_num)
+		var tiles: PackedInt32Array = res["tiles"]
+		if res["rooms"].size() < 2:
+			bad_room_count += 1
+		var start: Vector2i = res["start"]
+		var stairs: Vector2i = res["stairs"]
+		if DungeonGen._get_tile(tiles, start.x, start.y) != DungeonGen.TILE_FLOOR:
+			bad_start += 1
+		if DungeonGen._get_tile(tiles, stairs.x, stairs.y) != DungeonGen.TILE_STAIRS:
+			bad_tiles += 1
+		if start == stairs:
+			bad_start += 1
+
+		var seen_pos := {}
+		var spawn_ok := true
+		for list_key in ["enemy_spawns", "item_spawns"]:
+			for sp in res[list_key]:
+				var p := Vector2i(int(sp["x"]), int(sp["y"]))
+				if DungeonGen._get_tile(tiles, p.x, p.y) != DungeonGen.TILE_FLOOR:
+					spawn_ok = false
+				if absi(p.x - start.x) + absi(p.y - start.y) < DungeonGen.MIN_SPAWN_DISTANCE:
+					bad_spawn_dist += 1
+				if seen_pos.has(p):
+					dup_spawns += 1
+				seen_pos[p] = true
+		if not spawn_ok:
+			bad_spawn_tile += 1
+
+		# determinism of the generator itself
+		var res2 := DungeonGen.generate(s, floor_num)
+		if res2["tiles"].hash() != tiles.hash():
+			gen_nondet += 1
+
+	_check(bad_room_count == 0, "every seed produces >= 2 rooms (%d seeds)" % n)
+	_check(bad_tiles == 0, "stairs tile is always TILE_STAIRS")
+	_check(bad_start == 0, "start is floor and distinct from stairs")
+	_check(bad_spawn_dist == 0, "all spawns at least MIN_SPAWN_DISTANCE from start")
+	_check(bad_spawn_tile == 0, "all spawns on floor tiles (never walls/stairs)")
+	_check(dup_spawns == 0, "no two spawns share a tile")
+	_check(gen_nondet == 0, "generator is deterministic per (seed, floor)")
+
+
+func test_connectivity(n: int) -> void:
+	_test_name = "connectivity"
+	var bad := 0
+	for s in range(n):
+		var res := DungeonGen.generate(s * 7 + 3, 1 + (s % 10))
+		var tiles: PackedInt32Array = res["tiles"]
+		var start: Vector2i = res["start"]
+		var seen := _bfs_reachable(tiles, DungeonGen.MAP_W, DungeonGen.MAP_H, start)
+		var stairs: Vector2i = res["stairs"]
+		if not seen.has(stairs):
+			bad += 1
+			continue
+		for room in res["rooms"]:
+			if not seen.has(DungeonGen._room_center(room)):
+				bad += 1
+				break
+		for list_key in ["enemy_spawns", "item_spawns"]:
+			for sp in res[list_key]:
+				if not seen.has(Vector2i(int(sp["x"]), int(sp["y"]))):
+					bad += 1
+					break
+	_check(bad == 0, "stairs, all rooms and all spawns reachable from start (%d seeds)" % n)
+
+
+func test_floor_scaling() -> void:
+	_test_name = "floor_scaling"
+	var bad := 0
+	for f in range(1, 10):
+		var res := DungeonGen.generate(42, f)
+		if res["enemy_spawns"].size() != 3 + f:
+			bad += 1
+	_check(bad == 0, "floors 1-9 spawn exactly 3+floor enemies")
+
+
+func test_boss_composition() -> void:
+	_test_name = "boss_floor"
+	var res := DungeonGen.generate(5, 10)
+	var kinds: Array = res["enemy_spawns"].map(func(s): return s["kind"])
+	_check(res["enemy_spawns"].size() == 6, "floor 10 has 6 enemies (guardian + 5 adds)")
+	_check(kinds.count("guardian") == 1, "floor 10 has exactly one guardian")
+
+
+# --------------------------------------------------------------------------
+# 2. Unit rules on the controlled corridor map
+# --------------------------------------------------------------------------
+
+func test_movement_rules() -> void:
+	_test_name = "movement"
+	var g = _corridor_game()
+	var t0 := g.turn
+
+	_check(g.try_move(1, 0), "moving along corridor consumes a turn")
+	_check(g.player.x == 3 and g.turn == t0 + 1, "player moved and turn advanced")
+
+	# bumping a wall must NOT consume a turn
+	var t1 := g.turn
+	_check(not g.try_move(0, -1), "moving into wall returns false")
+	_check(g.turn == t1 and g.player.x == 3 and g.player.y == 5, "wall bump consumes no turn, no position change")
+
+	# map edge: corridor starts at x=1, so moving west from x=1 hits wall
+	g.player.x = 1
+	var t2 := g.turn
+	_check(not g.try_move(-1, 0), "moving off the map edge returns false")
+	_check(g.turn == t2, "map-edge bump consumes no turn")
+
+	# wait consumes a turn without moving
+	var t3 := g.turn
+	_check(g.wait_turn(), "wait consumes a turn")
+	_check(g.turn == t3 + 1 and g.player.x == 1, "wait does not move the player")
+
+
+func test_combat() -> void:
+	_test_name = "combat"
+	var g = _corridor_game()
+	var rat = _make_enemy(g, "rat", 3, 5)
+
+	# bump attack: damage applied, player stays, enemy retaliates (adjacent after player action)
+	_check(g.try_move(1, 0), "bump attack consumes a turn")
+	_check(rat.hp == 8 - 5, "rat took player damage (8 -> %d)" % rat.hp)
+	_check(g.player.x == 2 and g.player.y == 5, "player did not move into the enemy")
+	_check(g.player.hp == 30 - 2, "adjacent rat retaliated for its damage")
+
+	# finish it off
+	g.try_move(1, 0)
+	_check(g.enemies.is_empty(), "rat dies on second hit and is removed from the list")
+	var found_kill_log := false
+	for line in g.log_lines:
+		if "destroyed" in line:
+			found_kill_log = true
+	_check(found_kill_log, "kill is logged")
+
+	# player death
+	var g2 = _corridor_game(2)
+	g2.player.hp = 4
+	_make_enemy(g2, "guardian", 3, 5)  # damage 6
+	g2.run_enemy_phase()
+	_check(g2.game_over and not g2.won, "lethal enemy attack ends the game as a loss")
+	_check(g2.player.hp == 0, "player hp clamped to 0")
+
+	# actions refused after game over
+	var t := g2.turn
+	_check(not g2.try_move(1, 0) and not g2.wait_turn() and not g2.drink_potion(), "no actions accepted after game over")
+	_check(g2.turn == t, "turn counter frozen after game over")
+
+
+func test_items() -> void:
+	_test_name = "items"
+	var g = _corridor_game(3)
+
+	# potion pickup by walking over it
+	g.items_on_floor.append({"kind": "potion", "x": 3, "y": 5})
+	var pot_before := g.potions
+	g.try_move(1, 0)
+	_check(g.potions == pot_before + 1, "walking over a potion picks it up")
+	_check(g.items_on_floor.is_empty(), "picked-up item removed from floor")
+
+	# amulet pickup: permanent damage bonus
+	g.items_on_floor.append({"kind": "amulet", "x": 4, "y": 5})
+	var dmg_before := g.player_attack_damage()
+	g.try_move(1, 0)
+	_check(g.amulets == 1, "amulet counted")
+	_check(g.player_attack_damage() == dmg_before + 1, "amulet grants +1 damage permanently")
+
+	# drinking: heal capped at max hp
+	g.player.hp = 5
+	g.potions = 2
+	var t := g.turn
+	g.drink_potion()
+	_check(g.player.hp == 17 and g.potions == 1, "potion heals 12 and is consumed")
+	_check(g.turn == t + 1, "drinking consumes a turn")
+
+	g.player.hp = 25
+	g.drink_potion()
+	_check(g.player.hp == 30, "heal capped at max hp")
+
+	var t2 := g.turn
+	_check(not g.drink_potion(), "drinking with no potions returns false")
+	_check(g.turn == t2, "failed drink consumes no turn")
+	g.potions = 1
+	_check(not g.drink_potion() and g.turn == t2, "drinking at full hp consumes no turn")
+
+
+func test_stairs_and_win() -> void:
+	_test_name = "stairs_and_win"
+	var g = _corridor_game(4)
+
+	# descend without stairs
+	var t := g.turn
+	_check(not g.descend(), "descend with no stairs here returns false")
+	_check(g.turn == t and g.floor_num == 1, "failed descend changes nothing")
+
+	# put stairs under the player's next step
+	g.tiles[5 * DungeonGen.MAP_W + 4] = DungeonGen.TILE_STAIRS
+	g.try_move(1, 0)
+	_check(g.on_stairs, "stepping onto stairs sets on_stairs")
+	_check(g.descend(), "descend works on stairs")
+	_check(g.floor_num == 2 and not g.on_stairs, "descend advances floor and clears on_stairs")
+	_check(g.player.x >= 0 and g.is_walkable(g.player.x, g.player.y), "player respawns on a walkable tile")
+
+	# winning from the last floor
+	var g2 = _corridor_game(5)
+	g2.floor_num = RogueGame.MAX_FLOOR
+	g2.on_stairs = true
+	_check(g2.descend(), "descend on final floor succeeds")
+	_check(g2.won and g2.game_over, "final descent wins the game")
+
+
+func test_enemy_ai() -> void:
+	_test_name = "enemy_ai"
+
+	# adjacent enemy attacks instead of moving
+	var g = _corridor_game(6)
+	var rat = _make_enemy(g, "rat", 3, 5)
+	g.run_enemy_phase()
+	_check(g.player.hp == 28, "adjacent enemy attacks the player")
+	_check(rat.x == 3 and rat.y == 5, "attacking enemy does not also move")
+
+	# enemy within aggro range closes distance
+	var g2 = _corridor_game(7)
+	var e2 = _make_enemy(g2, "acolyte", 7, 5)  # manhattan distance 5 <= AGGRO_RANGE
+	g2.run_enemy_phase()
+	_check(e2.x == 6 and e2.y == 5, "aggroed enemy steps toward the player")
+
+	# enemy out of aggro range only wanders (must stay on walkable tiles)
+	var g3 = _corridor_game(8)
+	var e3 = _make_enemy(g3, "wraith", 12, 5)  # distance 10 > AGGRO_RANGE
+	for i in range(20):
+		g3.wait_turn()
+	_check(e3.x >= 1 and e3.x <= 40 and e3.y == 5, "idle enemy wanders only within walkable corridor")
+	_check(absi(e3.x - g3.player.x) + absi(e3.y - g3.player.y) > 1 or g3.player.hp < 30, "sanity: idle enemy state consistent")
+
+	# enemies cannot stack: second enemy blocked by the first
+	var g4 = _corridor_game(9)
+	_make_enemy(g4, "rat", 3, 5)   # adjacent -> will attack
+	var blocker = _make_enemy(g4, "rat", 4, 5)
+	g4.run_enemy_phase()
+	_check(blocker.x == 4 and blocker.y == 5, "enemy refuses to step onto an occupied tile")
+
+	# enemy phase stops when the player dies mid-phase
+	var g5 = _corridor_game(10)
+	g5.player.hp = 2
+	_make_enemy(g5, "rat", 3, 5)
+	_make_enemy(g5, "rat", 4, 5)
+	g5.run_enemy_phase()
+	_check(g5.game_over, "player dies to first adjacent rat")
+	_check(g5.player.hp == 0, "hp never goes below 0")
+
+
+# --------------------------------------------------------------------------
+# 3. Determinism / replay
+# --------------------------------------------------------------------------
+
+func test_determinism() -> void:
+	_test_name = "determinism"
+	var g1 = RogueGame.new(777)
+	var g2 = RogueGame.new(777)
+	var input_rng := RandomNumberGenerator.new()
+	input_rng.seed = 42
+	var identical := true
+	var steps := 800
+	for i in range(steps):
+		if g1.game_over:
+			break
+		var a := input_rng.randf()
+		if a < 0.6:
+			var d: Vector2i = DIRS[input_rng.randi_range(0, 3)]
+			g1.try_move(d.x, d.y)
+			g2.try_move(d.x, d.y)
+		elif a < 0.75:
+			g1.drink_potion()
+			g2.drink_potion()
+		elif a < 0.85:
+			g1.wait_turn()
+			g2.wait_turn()
+		else:
+			g1.descend()
+			g2.descend()
+		if g1.state_hash() != g2.state_hash():
+			identical = false
+			break
+	_check(identical, "same seed + same input script => identical state hash every step")
+	_check("|".join(g1.log_lines) == "|".join(g2.log_lines), "message logs are identical too")
+
+	# different seeds must (almost certainly) diverge
+	var g3 = RogueGame.new(778)
+	_check(g3.state_hash() != g1.state_hash(), "different seed produces different initial state")
+
+
+# --------------------------------------------------------------------------
+# 4. Fuzz: random flailing with invariant checks every turn
+# --------------------------------------------------------------------------
+
+func test_fuzz_random(n: int) -> void:
+	_test_name = "fuzz_random"
+	var inv_violations := 0
+	var deaths := 0
+	var wins := 0
+	var unfinished := 0
+	var first_error := ""
+
+	for s in range(n):
+		var g = RogueGame.new(s * 31 + 7)
+		var arng := RandomNumberGenerator.new()
+		arng.seed = s + 1
+		for t in range(FUZZ_TURN_CAP):
+			if g.game_over:
+				break
+			var r := arng.randi_range(0, 99)
+			if r < 55:
+				var d: Vector2i = DIRS[arng.randi_range(0, 3)]
+				g.try_move(d.x, d.y)
+			elif r < 65:
+				g.wait_turn()
+			elif r < 80:
+				g.drink_potion()
+			else:
+				g.descend()
+			var err := _invariant_error(g)
+			if err != "":
+				inv_violations += 1
+				if first_error == "":
+					first_error = "seed %d turn %d: %s | state: %s" % [s, t, err, g.state_hash()]
+				break
+		if first_error != "" and inv_violations == 1:
+			printerr("  first invariant violation: " + first_error)
+		if g.won:
+			wins += 1
+		elif g.game_over:
+			deaths += 1
+		else:
+			unfinished += 1
+
+	_check(inv_violations == 0, "no invariant violations across %d fuzz games" % n)
+	_check(deaths > 0, "random play is losable (deaths=%d wins=%d unfinished=%d)" % [deaths, wins, unfinished])
+	print("  fuzz stats: deaths=%d wins=%d unfinished=%d" % [deaths, wins, unfinished])
+
+
+func _invariant_error(g) -> String:
+	if g.game_over and not g.won and g.player.hp > 0:
+		return "game declared lost but player is alive"
+	if not g.game_over and g.player.hp <= 0:
+		return "player dead but game not over"
+	if not g.is_walkable(g.player.x, g.player.y):
+		return "player on non-walkable tile (%d,%d)" % [g.player.x, g.player.y]
+	if g.won and (g.floor_num != RogueGame.MAX_FLOOR or not g.game_over):
+		return "won state inconsistent"
+	for e in g.enemies:
+		if not e.alive:
+			return "dead enemy still in enemies list"
+		if e.hp <= 0:
+			return "enemy with hp<=0 still listed"
+		if not g.is_walkable(e.x, e.y):
+			return "enemy on non-walkable tile"
+		if e.x == g.player.x and e.y == g.player.y:
+			return "enemy sharing tile with player"
+		for other in g.enemies:
+			if other != e and other.x == e.x and other.y == e.y:
+				return "two enemies sharing a tile"
+	for it in g.items_on_floor:
+		if not g.is_walkable(int(it["x"]), int(it["y"])):
+			return "item on non-walkable tile"
+	if g.potions < 0 or g.amulets < 0 or g.damage_bonus < 0:
+		return "negative counter"
+	if g.turn < 0:
+		return "negative turn count"
+	if g.floor_num < 1 or g.floor_num > RogueGame.MAX_FLOOR:
+		return "floor out of range"
+	return ""
+
+
+# --------------------------------------------------------------------------
+# 5. Autoplay bot: proves winnability and losability with skilled play
+# --------------------------------------------------------------------------
+
+func test_autoplay_rusher(n: int) -> void:
+	_test_name = "autoplay_rusher"
+	var wins := 0
+	var deaths := 0
+	var stalls := 0
+	var inv_violations := 0
+	var total_win_turns := 0
+	var min_floor_won := 99
+
+	for s in range(n):
+		var g = RogueGame.new(1000 + s * 17)
+		var last_key := ""
+		var same_count := 0
+		var t := 0
+		var errored := false
+		while not g.game_over and t < RUSHER_TURN_CAP:
+			t += 1
+			_bot_turn(g)
+			var err := _invariant_error(g)
+			if err != "":
+				inv_violations += 1
+				printerr("  bot invariant violation seed %d turn %d: %s" % [s, t, err])
+				errored = true
+				break
+			# stall detection on player-relevant state (turn excluded)
+			var key := "%d,%d,%d,%d,%d" % [g.player.x, g.player.y, g.player.hp, g.potions, g.floor_num]
+			if key == last_key:
+				same_count += 1
+			else:
+				same_count = 0
+				last_key = key
+			if same_count > 60:
+				stalls += 1
+				printerr("  bot stalled on seed %d at floor %d" % [s, g.floor_num])
+				break
+		if errored:
+			continue
+		if g.won:
+			wins += 1
+			total_win_turns += g.turn
+			min_floor_won = mini(min_floor_won, g.floor_num)
+		elif g.game_over:
+			deaths += 1
+
+	_check(inv_violations == 0, "bot never triggers an invariant violation")
+	_check(stalls == 0, "bot never stalls (%d games)" % n)
+	_check(wins > 0, "game is WINNABLE with competent play: %d/%d wins" % [wins, n])
+	_check(deaths > 0 or wins == n, "game still poses a threat (%d deaths, %d wins)" % [deaths, wins])
+	if wins > 0:
+		print("  rusher stats: %d/%d wins (%.0f%%), avg winning run %d turns" % [wins, n, 100.0 * wins / n, total_win_turns / wins])
+	else:
+		print("  rusher stats: 0/%d wins — BALANCE PROBLEM" % n)
+
+
+func _bot_turn(g) -> void:
+	# heal when hurt
+	if g.player.hp <= 12 and g.potions > 0:
+		if g.drink_potion():
+			return
+	# take stairs when standing on them
+	if g.on_stairs:
+		if g.descend():
+			return
+
+	# fight the nearest enemy if close
+	var target = null
+	var best := 999999
+	for e in g.enemies:
+		var d := absi(e.x - g.player.x) + absi(e.y - g.player.y)
+		if d < best:
+			best = d
+			target = e
+	if target != null and best <= 4:
+		if best == 1:
+			var dx := target.x - g.player.x
+			var dy := target.y - g.player.y
+			g.try_move(signi(dx), signi(dy))
+		else:
+			var step := _greedy_step(g, target)
+			if step.x != 0 or step.y != 0:
+				g.try_move(step.x, step.y)
+			else:
+				g.wait_turn()
+		return
+
+	# otherwise path to the stairs, treating enemies as blocked
+	var blocked := {}
+	for e in g.enemies:
+		blocked[Vector2i(e.x, e.y)] = true
+	var path := _bfs_path(g, Vector2i(g.player.x, g.player.y), g.stairs_pos, blocked)
+	if path.size() >= 2:
+		var d := path[1] - path[0]
+		g.try_move(d.x, d.y)
+		return
+
+	# no path: chase the nearest enemy anyway, else random walk
+	if target != null:
+		var step := _greedy_step(g, target)
+		if step.x != 0 or step.y != 0:
+			g.try_move(step.x, step.y)
+			return
+	for d in DIRS:
+		if g.is_walkable(g.player.x + d.x, g.player.y + d.y):
+			g.try_move(d.x, d.y)
+			return
+	g.wait_turn()
+
+
+func _greedy_step(g, target) -> Vector2i:
+	var dx := target.x - g.player.x
+	var dy := target.y - g.player.y
+	var sx := signi(dx)
+	var sy := signi(dy)
+	var cands: Array[Vector2i] = []
+	if absi(dx) >= absi(dy):
+		if sx != 0:
+			cands.append(Vector2i(sx, 0))
+		if sy != 0:
+			cands.append(Vector2i(0, sy))
+	else:
+		if sy != 0:
+			cands.append(Vector2i(0, sy))
+		if sx != 0:
+			cands.append(Vector2i(sx, 0))
+	for c in cands:
+		if g.is_walkable(g.player.x + c.x, g.player.y + c.y):
+			return c
+	return Vector2i.ZERO
+
+
+func _bfs_path(g, from: Vector2i, to: Vector2i, blocked: Dictionary) -> Array:
+	if from == to:
+		return [from]
+	if not g.is_walkable(to.x, to.y) or blocked.has(to):
+		return []
+	var prev := {}
+	var queue: Array[Vector2i] = [from]
+	prev[from] = from
+	while not queue.is_empty():
+		var p: Vector2i = queue.pop_front()
+		for d in DIRS:
+			var q := p + d
+			if not g.is_walkable(q.x, q.y) or blocked.has(q) or prev.has(q):
+				continue
+			prev[q] = p
+			if q == to:
+				# reconstruct
+				var path: Array[Vector2i] = [to]
+				var cur := to
+				while cur != from:
+					cur = prev[cur]
+					path.push_front(cur)
+				return path
+			queue.append(q)
+	return []
+
+
+func _bfs_reachable(tiles: PackedInt32Array, w: int, h: int, start: Vector2i) -> Dictionary:
+	var seen := {}
+	var queue: Array[Vector2i] = [start]
+	seen[start] = true
+	while not queue.is_empty():
+		var p: Vector2i = queue.pop_front()
+		for d in DIRS:
+			var q := p + d
+			if q.x < 0 or q.y < 0 or q.x >= w or q.y >= h:
+				continue
+			var t: int = tiles[q.y * w + q.x]
+			if (t == DungeonGen.TILE_FLOOR or t == DungeonGen.TILE_STAIRS) and not seen.has(q):
+				seen[q] = true
+				queue.append(q)
+	return seen

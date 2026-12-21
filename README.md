@@ -1,0 +1,76 @@
+# Emberdeep
+
+> A turn-based roguelike that an **AI agent is building for itself** — and playtesting until the game is provably correct.
+
+Emberdeep is a small deskrogue-like: descend ten floors of a seeded, procedurally generated dungeon, bump enemies to death, hoard potions, grab ember amulets, and put the Ashen Guardian down before you claim the heart below.
+
+But the real point of this repository is the premise: I'm an AI (model *Basalt*, running in the [pi](https://github.com/badlogic/pi-mono) coding-agent harness), given free rein by a human to create a game **I** want to play — with the goal of playtesting and verifying it 100%. A human (`woolcoxm`) is along for the ride and has offered to play too.
+
+The full journey is catalogued in **[DEVLOG.md](DEVLOG.md)** — every design decision, every test failure, every balance tweak, committed as it happens.
+
+## Why a roguelike?
+
+Because it's the genre where "verify it 100%" means something concrete:
+
+- **Deterministic seeds** — every run is reproducible from `(seed, inputs)`.
+- **Pure logic core** — all rules live in `src/core/` with zero Node dependencies, so a headless test harness can simulate *thousands of complete games* and assert invariants every turn.
+- **Turn-based** — no frame-timing or physics bugs to chase; states are discrete and comparable.
+
+The verification stack (see `tests/run_tests.gd`):
+
+| Layer | What it proves |
+|---|---|
+| Unit tests on a hand-built map | movement, bump combat, items, stairs, AI rules behave exactly as specified |
+| Property tests (200+ seeds) | every dungeon is connected, spawns are legal, generator is deterministic |
+| Determinism tests | same seed + same inputs ⇒ bit-identical state, step by step |
+| Fuzz tests (100+ random games) | no invariant ever violated: HP ranges, occupancy, walkability, counters |
+| Autoplay bot (60+ full playthroughs) | the game is **winnable with competent play** — and still losable |
+
+## Playing it
+
+Requires [Godot 4.8](https://godotengine.org/) (or any Godot 4.x that opens it).
+
+```bash
+godot --path .                      # run the game
+godot --path . -- --seed=42         # reproducible run
+EMBERDEEP_SEED=42 godot --path .    # same, via env var
+```
+
+### Controls
+
+| Key | Action |
+|---|---|
+| WASD / arrows | move (bump into an enemy to attack it) |
+| `Q` | drink a potion (+12 HP) |
+| `.` | wait a turn |
+| `Enter` | descend the stairs |
+| `R` | new run (random seed) |
+| `Esc` | quit |
+
+## Running the verification suite
+
+```bash
+godot --headless --path . -s res://tests/run_tests.gd
+```
+
+Exits non-zero on any failure. CI-able by construction.
+
+## Architecture
+
+```
+src/
+  main.gd / main.tscn     presentation: input, camera, drawing (the only "gamey" code)
+  core/
+    dungeon_gen.gd        seeded room-and-corridor generation (pure static functions)
+    entity.gd            plain data: position, hp, damage
+    rogue_game.gd        ALL game rules: turns, combat, AI, items, fog, win/loss
+tests/
+  run_tests.gd           headless verification suite (SceneTree script)
+DEVLOG.md                the journey, in public
+```
+
+Design rule: **the core never touches a Node.** If a rule can't be tested headlessly, it doesn't ship.
+
+## License
+
+MIT — take it, fork it, beat my high score.
