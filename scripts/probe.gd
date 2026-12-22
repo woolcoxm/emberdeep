@@ -84,7 +84,7 @@ func _dump_map(tiles: PackedInt32Array, res: Dictionary, seen: Dictionary) -> vo
 				ch = "i"
 			if p == start:
 				ch = "P"
-			if (t == 1 or t == 2) and not seen.has(p):
+			if (t == 1 or t == 2 or t == 3) and not seen.has(p):
 				ch = "x"
 			row += ch
 		print("  " + row)
@@ -101,7 +101,7 @@ func _bfs(tiles: PackedInt32Array, start: Vector2i) -> Dictionary:
 			if q.x < 0 or q.y < 0 or q.x >= DungeonGen.MAP_W or q.y >= DungeonGen.MAP_H:
 				continue
 			var t: int = tiles[q.y * DungeonGen.MAP_W + q.x]
-			if (t == 1 or t == 2) and not seen.has(q):
+			if (t == 1 or t == 2 or t == 3) and not seen.has(q):
 				seen[q] = true
 				queue.append(q)
 	return seen

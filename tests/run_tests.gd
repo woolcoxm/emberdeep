@@ -41,6 +41,9 @@ func _init() -> void:
 	test_movement_rules()
 	test_combat()
 	test_items()
+	test_shrine_generation()
+	test_shrine_rules()
+	test_fx_and_counters()
 	test_stairs_and_win()
 	test_enemy_ai()
 	test_determinism()
@@ -164,7 +167,7 @@ func test_connectivity(n: int) -> void:
 			if not seen.has(DungeonGen._room_center(room)):
 				bad += 1
 				break
-		for list_key in ["enemy_spawns", "item_spawns"]:
+		for list_key in ["enemy_spawns", "item_spawns", "shrine_spawns"]:
 			for sp in res[list_key]:
 				if not seen.has(Vector2i(int(sp["x"]), int(sp["y"]))):
 					bad += 1
@@ -289,6 +292,79 @@ func test_items() -> void:
 	_check(g.turn == t2, "failed drink consumes no turn")
 	g.potions = 1
 	_check(not g.drink_potion() and g.turn == t2, "drinking at full hp consumes no turn")
+
+
+func test_shrine_generation() -> void:
+	_test_name = "shrine_generation"
+	var bad := 0
+	var missing := 0
+	for s in range(100):
+		for f in [3, 4, 7]:
+			var res := DungeonGen.generate(s * 13 + 5, f)
+			var shrines = res["shrine_spawns"]
+			if f < 4:
+				if shrines.size() != 0:
+					bad += 1
+			else:
+				if shrines.size() != 1:
+					missing += 1
+					continue
+				var p := Vector2i(int(shrines[0]["x"]), int(shrines[0]["y"]))
+				var t: int = res["tiles"][p.y * DungeonGen.MAP_W + p.x]
+				if t != DungeonGen.TILE_SHRINE:
+					bad += 1
+				var start: Vector2i = res["start"]
+				if absi(p.x - start.x) + absi(p.y - start.y) < DungeonGen.MIN_SPAWN_DISTANCE:
+					bad += 1
+				var seen := _bfs_reachable(res["tiles"], DungeonGen.MAP_W, DungeonGen.MAP_H, start)
+				if not seen.has(p):
+					bad += 1
+	_check(bad == 0, "shrine placement valid: floor type, min distance, reachable")
+	_check(missing == 0, "floors >= 4 always have exactly one shrine")
+
+
+func test_shrine_rules() -> void:
+	_test_name = "shrine_rules"
+	var g = _corridor_game(11)
+	g.tiles[5 * DungeonGen.MAP_W + 3] = DungeonGen.TILE_SHRINE
+	g.player.hp = 10
+	g.try_move(1, 0)
+	_check(g.player.hp == 10 + RogueGame.SHRINE_HEAL, "shrine heals on step")
+	_check(g.tile_at(3, 5) == DungeonGen.TILE_FLOOR, "shrine consumed (becomes floor)")
+	# walking back over the consumed tile does nothing
+	g.player.hp = 10
+	g.try_move(-1, 0)
+	g.try_move(1, 0)
+	_check(g.player.hp == 10, "consumed shrine does not heal again")
+	# at full hp the shrine is not consumed
+	var g2 = _corridor_game(12)
+	g2.tiles[5 * DungeonGen.MAP_W + 3] = DungeonGen.TILE_SHRINE
+	g2.try_move(1, 0)
+	_check(g2.tile_at(3, 5) == DungeonGen.TILE_SHRINE, "shrine not consumed at full hp")
+	_check(g2.player.hp == g2.player.max_hp, "hp unchanged at full")
+
+
+func test_fx_and_counters() -> void:
+	_test_name = "fx_and_counters"
+	var g = _corridor_game(13)
+	_make_enemy(g, "rat", 3, 5)
+	g.fx_queue.clear()
+	g.try_move(1, 0)  # hit + retaliation
+	var types: Array = g.fx_queue.map(func(e): return e["type"])
+	_check("hit" in types and "player_hurt" in types, "hit and player_hurt events emitted")
+	var hit_ev: Dictionary = {}
+	for e in g.fx_queue:
+		if e["type"] == "hit":
+			hit_ev = e
+	_check(int(hit_ev.get("amount", 0)) == 5, "hit event carries the damage amount")
+	g.try_move(1, 0)  # kill
+	types = g.fx_queue.map(func(e): return e["type"])
+	_check("kill" in types, "kill event emitted")
+	_check(g.kills == 1, "kill counter incremented")
+	g.player.hp = 10
+	g.potions = 1
+	g.drink_potion()
+	_check(g.potions_drunk == 1, "potion counter incremented")
 
 
 func test_stairs_and_win() -> void:
@@ -726,7 +802,7 @@ func _bfs_reachable(tiles: PackedInt32Array, w: int, h: int, start: Vector2i) ->
 			if q.x < 0 or q.y < 0 or q.x >= w or q.y >= h:
 				continue
 			var t: int = tiles[q.y * w + q.x]
-			if (t == DungeonGen.TILE_FLOOR or t == DungeonGen.TILE_STAIRS) and not seen.has(q):
+			if (t == DungeonGen.TILE_FLOOR or t == DungeonGen.TILE_STAIRS or t == DungeonGen.TILE_SHRINE) and not seen.has(q):
 				seen[q] = true
 				queue.append(q)
 	return seen

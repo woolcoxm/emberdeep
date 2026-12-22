@@ -13,6 +13,7 @@ const VISION_RADIUS := 7
 const AGGRO_RANGE := 8
 const POTION_HEAL := 15
 const STAIR_HEAL := 10
+const SHRINE_HEAL := 12
 const PLAYER_MAX_HP := 30
 const PLAYER_BASE_DAMAGE := 5
 const DROP_CHANCE := 0.25
@@ -47,6 +48,12 @@ var visible_tiles := PackedInt32Array()
 var potions := 2
 var amulets := 0
 var damage_bonus := 0
+var kills := 0
+var potions_drunk := 0
+
+## Presentation-layer event feed (pure data; the UI drains it each frame).
+## Types: hit, kill, player_hurt, heal, pickup, floor_change, game_over, win.
+var fx_queue: Array[Dictionary] = []
 
 var log_lines: Array[String] = []
 var game_over := false
@@ -118,7 +125,7 @@ func tile_at(x: int, y: int) -> int:
 
 func is_walkable(x: int, y: int) -> bool:
 	var t := tile_at(x, y)
-	return t == DungeonGen.TILE_FLOOR or t == DungeonGen.TILE_STAIRS
+	return t == DungeonGen.TILE_FLOOR or t == DungeonGen.TILE_STAIRS or t == DungeonGen.TILE_SHRINE
 
 
 func enemy_at(x: int, y: int) -> EntityScript:
@@ -169,6 +176,7 @@ func try_move(dx: int, dy: int) -> bool:
 	player.x = nx
 	player.y = ny
 	_check_pickups()
+	_check_shrine()
 	on_stairs = tile_at(nx, ny) == DungeonGen.TILE_STAIRS
 	_end_turn()
 	return true
@@ -193,6 +201,8 @@ func drink_potion() -> bool:
 	var healed := mini(POTION_HEAL, player.max_hp - player.hp)
 	player.hp += healed
 	potions -= 1
+	potions_drunk += 1
+	_fx("heal", {"x": player.x, "y": player.y, "amount": healed, "source": "potion"})
 	add_log("You drink a potion. +%d HP." % healed)
 	_end_turn()
 	return true
@@ -207,9 +217,11 @@ func descend() -> bool:
 	if floor_num >= MAX_FLOOR:
 		won = true
 		game_over = true
+		_fx("win", {})
 		add_log("You descend past the last stair into the Emberdeep and claim its heart. YOU WIN.")
 		return true
 	_build_floor(floor_num + 1)
+	_fx("floor_change", {"floor": floor_num})
 	add_log("You descend the stairs...")
 	var healed := mini(STAIR_HEAL, player.max_hp - player.hp)
 	if healed > 0:
@@ -223,11 +235,14 @@ func descend() -> bool:
 func _attack_entity(foe: EntityScript) -> void:
 	var dmg := player_attack_damage()
 	foe.hp -= dmg
+	_fx("hit", {"x": foe.x, "y": foe.y, "amount": dmg})
 	if foe.hp > 0:
 		add_log("You hit the %s for %d. (%d HP left)" % [foe.display_name, dmg, foe.hp])
 	else:
 		foe.alive = false
 		enemies.erase(foe)
+		kills += 1
+		_fx("kill", {"x": foe.x, "y": foe.y, "kind": foe.kind})
 		add_log("The %s is destroyed!" % foe.display_name)
 		if rng.randf() < DROP_CHANCE:
 			items_on_floor.append({"kind": "potion", "x": foe.x, "y": foe.y})
@@ -256,11 +271,13 @@ func _enemy_act(e: EntityScript) -> void:
 	if absi(dx) + absi(dy) == 1:
 		# Adjacent: attack instead of moving.
 		player.hp -= e.damage
+		_fx("player_hurt", {"x": player.x, "y": player.y, "amount": e.damage})
 		add_log("The %s hits you for %d." % [e.display_name, e.damage])
 		if player.hp <= 0:
 			player.hp = 0
 			game_over = true
 			won = false
+			_fx("game_over", {})
 			add_log("You have died on floor %d. Press R to try again." % floor_num)
 		return
 	if absi(dx) + absi(dy) <= AGGRO_RANGE:
@@ -314,11 +331,31 @@ func _check_pickups() -> void:
 			items_on_floor.remove_at(i)
 			if it["kind"] == "potion":
 				potions += 1
+				_fx("pickup", {"x": player.x, "y": player.y, "kind": "potion"})
 				add_log("You pick up a potion. (%d carried)" % potions)
 			else:
 				amulets += 1
 				damage_bonus += 1
+				_fx("pickup", {"x": player.x, "y": player.y, "kind": "amulet"})
 				add_log("You don an ember amulet. Damage +1 (now %d)." % player_attack_damage())
+
+
+func _check_shrine() -> void:
+	if tile_at(player.x, player.y) != DungeonGen.TILE_SHRINE:
+		return
+	if player.hp >= player.max_hp:
+		add_log("The ember shrine pulses softly. You are already whole.")
+		return
+	var healed := mini(SHRINE_HEAL, player.max_hp - player.hp)
+	player.hp += healed
+	tiles[player.y * map_w + player.x] = DungeonGen.TILE_FLOOR  # consumed
+	_fx("heal", {"x": player.x, "y": player.y, "amount": healed, "source": "shrine"})
+	add_log("You press your hand to the ember shrine. +%d HP. It flares and fades." % healed)
+
+
+func _fx(type: String, data: Dictionary) -> void:
+	data["type"] = type
+	fx_queue.append(data)
 
 
 func _update_visibility() -> void:

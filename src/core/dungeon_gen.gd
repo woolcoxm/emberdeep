@@ -11,6 +11,7 @@ class_name DungeonGen
 const TILE_WALL := 0
 const TILE_FLOOR := 1
 const TILE_STAIRS := 2
+const TILE_SHRINE := 3
 
 const MAP_W := 48
 const MAP_H := 32
@@ -103,6 +104,18 @@ static func generate(seed_value: int, floor_num: int) -> Dictionary:
 			pick += 1
 		if pick < eligible.size():
 			item_spawns.append({"kind": "amulet", "x": eligible[pick].x, "y": eligible[pick].y})
+			pick += 1  # keep picks strictly monotonic so later spawns (shrines) can't collide
+
+	# Ember shrines: one-shot healing tiles on floors 4+, never near the start.
+	var shrine_spawns: Array[Dictionary] = []
+	if floor_num >= 4:
+		while pick < eligible.size() and _occupied_by_spawn(enemy_spawns, eligible[pick]):
+			pick += 1
+		if pick < eligible.size():
+			var sp := eligible[pick]
+			shrine_spawns.append({"kind": "shrine", "x": sp.x, "y": sp.y})
+			_set_tile(tiles, sp.x, sp.y, TILE_SHRINE)
+			pick += 1
 
 	return {
 		"tiles": tiles,
@@ -111,6 +124,7 @@ static func generate(seed_value: int, floor_num: int) -> Dictionary:
 		"stairs": stairs,
 		"enemy_spawns": enemy_spawns,
 		"item_spawns": item_spawns,
+		"shrine_spawns": shrine_spawns,
 	}
 
 
