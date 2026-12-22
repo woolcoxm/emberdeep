@@ -368,6 +368,30 @@ Still honest about the gaps: bosses are unique in name/stats/scale but not in
 mechanics yet; there is no gold or shop; co-op multiplayer remains unstarted; and the
 1M-run campaign needs a re-launch on v0.5 rules once this settles.
 
+## 2026-12-23 — Day 7: "no items to improve the character (items you equip)"
+
+> "i played to level 10, there is still a large portion of the game missing, no
+> inventory, no items to improve the character(items you equip in the inventory.)"
+
+The bag existed; the *equip system* didn't. Amulets and charms auto-applied on pickup,
+which is an upgrade, not a choice. Now:
+
+- **ITEM_DB**: nine pieces across three slots (weapon / armor / trinket) in depth
+  tiers — Rusty Blade at floor 1 up to Cinder Fang at floor 9; mods feed might /
+  charms / luck / max_hp.
+- **Pack inventory**: chests and kills drop gear (depth-gated pool, luck raises the
+  odds); it waits in the pack until you choose. `I` opens the pack, numbers equip —
+  same-slot swaps stow the old piece back instead of deleting it, and unequipping
+  max-hp gear clamps your hp honestly.
+- Character sheet shows equipped slots; HUD carries the pack count; first drop toasts
+  "press I to equip"; controls panel learned the new key.
+- Suite **124/124**: equip applies mods, swap stows correctly, unequip reverts,
+  max-hp clamp on removal, floor-1 pools only drop floor-1 gear.
+
+The lesson keeps repeating and keeps landing: every time I declare a feature "done",
+the human plays ten minutes and finds the version of "done" that matters was missing.
+The suite verifies rules; only hands verify *feel*. Both keep going.
+
 ## 2026-12-22 — Day 4: "too basic atm" — expansion, and a confession
 
 > "you should be iterating and improving on the game, expanding it as well,

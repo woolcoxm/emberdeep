@@ -78,6 +78,7 @@ var _prev_pos := {}             # entity id -> last Vector2i (walk animation)
 var _last_move_ms := {}         # entity id -> msec of last move
 var _show_sheet := false
 var _show_controls := false
+var _show_pack := false
 var _toast := ""
 var _toast_until := 0
 var _tutorial_seen := {}
@@ -127,6 +128,12 @@ func _new_game(p_seed: int) -> void:
 	_player_flash_until = 0
 	_shake = 0.0
 	queue_redraw()
+
+
+func _equip_name(id: String) -> String:
+	if id == "":
+		return "-"
+	return str(RogueGameScript.ITEM_DB[id]["name"])
 
 
 func _load_biome_textures() -> void:
@@ -253,12 +260,18 @@ func _unhandled_input(event: InputEvent) -> void:
 				acted = game.ascend()
 			else:
 				acted = game.descend()
-		KEY_1:
-			acted = game.choose_boon(0)
-		KEY_2:
-			acted = game.choose_boon(1)
-		KEY_3:
-			acted = game.choose_boon(2)
+		KEY_1, KEY_2, KEY_3:
+			if not game.pending_boons.is_empty():
+				acted = game.choose_boon(event.keycode - KEY_1)
+			elif _show_pack:
+				acted = game.equip(event.keycode - KEY_1)
+			else:
+				acted = false
+		KEY_I:
+			_show_pack = not _show_pack
+			_show_sheet = false
+			_show_controls = false
+			acted = true
 		KEY_C:
 			_show_sheet = not _show_sheet
 			_show_controls = false
@@ -340,6 +353,9 @@ func _handle_fx(ev: Dictionary, now: int) -> void:
 		"pickup":
 			var label := "potion!" if ev["kind"] == "potion" else str(ev["kind"]) + "!"
 			_add_float(Vector2(int(ev["x"]), int(ev["y"])), label, COL_AMULET, now)
+		"item":
+			_play_sfx("chime")
+			_toast_once("gear", "New gear in your pack — press I to equip it.", now)
 		"burst":
 			_rings.append({"pos": Vector2(int(ev["x"]) * TILE + TILE * 0.5, int(ev["y"]) * TILE + TILE * 0.5), "born": now})
 			_play_sfx("whoosh")
@@ -588,7 +604,7 @@ func _draw_hud(vp: Vector2, now: int) -> void:
 	draw_string(_font, Vector2(146, 25), "%d/%d" % [game.player.hp, game.player.max_hp], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color.WHITE)
 	draw_string(_font, Vector2(344, 22), "Floor %d/%d" % [game.floor_num, RogueGameScript.MAX_FLOOR], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 16, Color.WHITE)
 	draw_string(_font, Vector2(460, 22), "Turn %d" % game.turn, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 16, Color.WHITE)
-	draw_string(_font, Vector2(556, 22), "Pot %d · Ton %d · Might %d · Def %d · Luck %d" % [game.count("potion"), game.count("tonic"), game.might, game.charms, game.luck], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 14, Color.WHITE)
+	draw_string(_font, Vector2(556, 22), "Pot %d · Ton %d · Might %d · Def %d · Luck %d · Pack %d" % [game.count("potion"), game.count("tonic"), game.might, game.charms, game.luck, game.pack.size()], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 14, Color.WHITE)
 	var burst_label := "Burst ready" if game.burst_cd == 0 else "Burst in %d" % game.burst_cd
 	draw_string(_font, Vector2(806, 22), burst_label, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 14, COL_STAIRS if game.burst_cd == 0 else Color8(150, 140, 160))
 	# level / xp strip and ward status line
@@ -670,6 +686,10 @@ func _draw_hud(vp: Vector2, now: int) -> void:
 			"HP %d/%d" % [game.player.hp, game.player.max_hp],
 			"Might %d   Defense %d   Luck %d" % [game.might, game.charms, game.luck],
 			"Carried: %d potions, %d tonics" % [game.count("potion"), game.count("tonic")],
+			"Equipped: W %s / A %s / T %s" % [
+				_equip_name(game.equipped["weapon"]),
+				_equip_name(game.equipped["armor"]),
+				_equip_name(game.equipped["trinket"])],
 			"Relics: %s" % (", ".join(game.relics) if not game.relics.is_empty() else "none yet"),
 			"Kills %d   Amulets %d" % [game.kills, game.amulets],
 			"Seed %d" % game.seed_value,
@@ -677,6 +697,33 @@ func _draw_hud(vp: Vector2, now: int) -> void:
 			draw_string(_font, Vector2(20, sy), line, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color8(225, 215, 235))
 			sy += 22
 		draw_string(_font, Vector2(20, sy + 8), "C closes · H controls", HORIZONTAL_ALIGNMENT_LEFT, -1.0, 11, Color8(160, 150, 170))
+
+	# --- pack panel (I) ---
+	if _show_pack:
+		var pk := Rect2(vp.x * 0.5 - 300.0, vp.y * 0.5 - 170.0, 600.0, 340.0)
+		draw_rect(pk, Color(0.05, 0.04, 0.08, 0.95), true)
+		draw_rect(Rect2(pk.position, Vector2(pk.size.x, 2.0)), COL_STAIRS, true)
+		draw_string(_font, Vector2(0, vp.y * 0.5 - 152.0), "PACK", HORIZONTAL_ALIGNMENT_CENTER, vp.x, 18, COL_STAIRS)
+		var py := vp.y * 0.5 - 124.0
+		for slot in ["weapon", "armor", "trinket"]:
+			draw_string(_font, Vector2(vp.x * 0.5 - 280.0, py), "%-7s %s" % [slot, _equip_name(game.equipped[slot])], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color8(170, 160, 185))
+			py += 20
+		py += 8
+		if game.pack.is_empty():
+			draw_string(_font, Vector2(0, py), "the pack is empty — chests and drops hold gear", HORIZONTAL_ALIGNMENT_CENTER, vp.x, 13, Color8(160, 150, 170))
+		else:
+			for i in range(game.pack.size()):
+				var tmpl: Dictionary = RogueGameScript.ITEM_DB[game.pack[i]]
+				var mods_txt := ""
+				for mk in tmpl["mods"]:
+					mods_txt += " +%d %s" % [int(tmpl["mods"][mk]), str(mk)]
+				draw_string(_font, Vector2(vp.x * 0.5 - 280.0, py),
+					"%d) %s [%s]%s" % [i + 1, tmpl["name"], tmpl["slot"], mods_txt],
+					HORIZONTAL_ALIGNMENT_LEFT, -1.0, 14, Color.WHITE)
+				py += 22
+			draw_string(_font, Vector2(0, pk.position.y + pk.size.y - 26.0),
+				"press the number to equip (swaps same-slot gear) · I closes",
+				HORIZONTAL_ALIGNMENT_CENTER, vp.x, 12, Color8(170, 160, 180))
 
 	# --- controls overlay (H) ---
 	if _show_controls:
@@ -691,6 +738,7 @@ func _draw_hud(vp: Vector2, now: int) -> void:
 			"Q potion · T tonic · E ember burst",
 			"Enter — stairs (down descends, up climbs)",
 			"1 / 2 / 3 — choose a boon on level-up",
+			"I — pack: equip gear with 1/2/3",
 			"C character sheet · . wait · R new run · Esc quit",
 			"Kill each floor's boss to break its stair ward.",
 		]:

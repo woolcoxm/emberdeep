@@ -48,6 +48,22 @@ const BOON_TEXT := {
 
 const RELICS := ["ember_heart", "thick_hide", "vampfang", "ventstone"]
 
+## Equipment database: slot, display name, depth gate, and stat mods.
+## Mods keys: might / charms / luck / max_hp.
+const ITEM_DB := {
+	"rusty_blade": {"slot": "weapon", "name": "Rusty Blade", "min_floor": 1, "mods": {"might": 1}},
+	"ember_edge": {"slot": "weapon", "name": "Ember Edge", "min_floor": 4, "mods": {"might": 2}},
+	"cinder_fang": {"slot": "weapon", "name": "Cinder Fang", "min_floor": 9, "mods": {"might": 3}},
+	"leather_vest": {"slot": "armor", "name": "Leather Vest", "min_floor": 1, "mods": {"charms": 1}},
+	"warded_plate": {"slot": "armor", "name": "Warded Plate", "min_floor": 5, "mods": {"charms": 2}},
+	"obsidian_aegis": {"slot": "armor", "name": "Obsidian Aegis", "min_floor": 10, "mods": {"charms": 3}},
+	"luck_charm": {"slot": "trinket", "name": "Luck Charm", "min_floor": 2, "mods": {"luck": 1}},
+	"vital_seal": {"slot": "trinket", "name": "Vital Seal", "min_floor": 3, "mods": {"max_hp": 6}},
+	"ember_ring": {"slot": "trinket", "name": "Ember Ring", "min_floor": 6, "mods": {"might": 1, "luck": 1}},
+}
+
+const EQUIP_DROP_CHANCE := 0.18
+
 const BOSS_PREFIX := [
 	"Ashen", "Bone", "Fungal", "Molten", "Void", "Rust",
 	"Gloom", "Sunken", "Cinder", "Obsidian", "Storm", "Grave",
@@ -90,6 +106,8 @@ var level := 1
 var xp := 0
 var pending_boons: Array[String] = []
 var relics: Array[String] = []
+var pack: Array[String] = []
+var equipped := {"weapon": "", "armor": "", "trinket": ""}
 var cleared_floors: Array[bool] = []
 var biome := 0
 var on_up_stairs := false
@@ -453,8 +471,11 @@ func _attack_entity(foe: EntityScript, bonus: int = 0) -> void:
 		if relics.has("vampfang") and not game_over:
 			player.hp = mini(player.max_hp, player.hp + 1)
 		if rng.randf() < mini(DROP_CHANCE + luck * 0.05, 0.6):
-			items_on_floor.append({"kind": "potion", "x": foe.x, "y": foe.y})
-			add_log("It drops a potion.")
+			if rng.randf() < mini(EQUIP_DROP_CHANCE + luck * 0.02, 0.4):
+				_grant_random_equipment()
+			else:
+				items_on_floor.append({"kind": "potion", "x": foe.x, "y": foe.y})
+				add_log("It drops a potion.")
 
 
 func _end_turn() -> void:
@@ -567,8 +588,88 @@ func _open_chest() -> void:
 		add_log("An ember amulet inside the chest. Might +1.")
 	elif roll < relic_cut:
 		_variants_relic()
+	elif roll < relic_cut + EQUIP_DROP_CHANCE + mini(luck * 0.02, 0.1):
+		_grant_random_equipment()
 	else:
 		add_log("The chest is empty. Of course it is.")
+
+
+## Hand an equipment item to the pack (logs + fx for the UI toast).
+func grant_item(id: String) -> void:
+	pack.append(id)
+	var tmpl: Dictionary = ITEM_DB[id]
+	_fx("item", {"id": id, "x": player.x, "y": player.y})
+	add_log("You obtained: %s (%s). Press I to equip it." % [tmpl["name"], tmpl["slot"]])
+
+
+func _grant_random_equipment() -> void:
+	var pool: Array[String] = []
+	for id: String in ITEM_DB:
+		if int(ITEM_DB[id]["min_floor"]) <= floor_num:
+			pool.append(id)
+	if pool.is_empty():
+		grant_item("rusty_blade")
+		return
+	grant_item(pool[rng.randi_range(0, pool.size() - 1)])
+
+
+## Equip pack item i; a same-slot swap stows the old piece back into the pack.
+func equip(i: int) -> bool:
+	if game_over or i < 0 or i >= pack.size():
+		return false
+	var id := pack[i]
+	var tmpl: Dictionary = ITEM_DB[id]
+	var slot: String = tmpl["slot"]
+	var old: String = equipped[slot]
+	pack.remove_at(i)
+	if old != "":
+		_unapply(ITEM_DB[old]["mods"])
+		pack.append(old)
+	equipped[slot] = id
+	_apply(tmpl["mods"])
+	add_log("You equip the %s." % tmpl["name"])
+	return true
+
+
+func unequip(slot: String) -> bool:
+	var old: String = equipped.get(slot, "")
+	if old == "":
+		return false
+	equipped[slot] = ""
+	_unapply(ITEM_DB[old]["mods"])
+	pack.append(old)
+	add_log("You stow the %s." % ITEM_DB[old]["name"])
+	return true
+
+
+func _apply(mods: Dictionary) -> void:
+	for k in mods:
+		var v := int(mods[k])
+		match k:
+			"might":
+				might += v
+			"charms":
+				charms += v
+			"luck":
+				luck += v
+			"max_hp":
+				player.max_hp += v
+				player.hp = mini(player.max_hp, player.hp + v)
+
+
+func _unapply(mods: Dictionary) -> void:
+	for k in mods:
+		var v := int(mods[k])
+		match k:
+			"might":
+				might -= v
+			"charms":
+				charms -= v
+			"luck":
+				luck -= v
+			"max_hp":
+				player.max_hp -= v
+				player.hp = mini(player.hp, player.max_hp)
 
 
 func _variants_relic() -> void:
@@ -712,6 +813,7 @@ func state_hash() -> String:
 		amulets, might, charms, luck, burst_cd])
 	parts.append("prog:lvl%d,xp%d,rel%d,potb%d,burb%d,up%d" % [
 		level, xp, relics.size(), potion_bonus, burst_bonus, 1 if on_up_stairs else 0])
+	parts.append("gear:%s,%s,%s,pack%d" % [equipped["weapon"], equipped["armor"], equipped["trinket"], pack.size()])
 	var sorted_enemies := enemies.duplicate()
 	sorted_enemies.sort_custom(func(a, b): return a.id < b.id)
 	for e in sorted_enemies:

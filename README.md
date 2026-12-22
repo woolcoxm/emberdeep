@@ -44,6 +44,10 @@ EMBERDEEP_SEED=42 godot --path .    # same, via env var
 |---|---|
 | WASD / arrows | move (bump into an enemy to attack it; hold to walk) |
 | `Q` | drink a potion (+15 HP) |
+| `T` | drink a tonic (+4 max HP) |
+| `I` | pack — equip/swap gear with `1` `2` `3` |
+| `C` | character sheet (stats, relics, equipped gear) |
+| `H` | controls panel |
 | `E` | Ember Burst — 3×3 fire nova, 8-turn cooldown |
 | `.` | wait a turn |
 | `Enter` | descend / climb stairs (they're placed randomly, both ways) |
@@ -53,7 +57,10 @@ EMBERDEEP_SEED=42 godot --path .    # same, via env var
 
 Every floor is warded by its boss: kill it and the down-stairs unlock. XP from kills
 levels you up; each level offers three boons, take one. Chests hold loot and rare
-relics. 100 floors, six biomes, escalating stats — good luck.
+relics. **Equipment drops from chests and kills** — weapons, armor and trinkets in
+depth-gated tiers go into your pack (`I`) and equip into weapon/armor/trinket slots
+with live stat mods; swapping stows the old piece. 100 floors, six biomes, escalating
+stats — good luck.
 
 ## Running the verification suite
 

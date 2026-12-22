@@ -39,6 +39,7 @@ func _init() -> void:
 	test_floor_scaling()
 	test_boss_per_floor()
 	test_boss_traits()
+	test_equipment()
 	test_movement_rules()
 	test_combat()
 	test_items()
@@ -619,6 +620,45 @@ func _add_boss(g, btrait: String, x: int, y: int):
 	b.boss_trait = btrait
 	g.enemies.append(b)
 	return b
+
+
+func test_equipment() -> void:
+	_test_name = "equipment"
+	var g = _corridor_game(51)
+	g.grant_item("ember_edge")
+	_check(g.pack.size() == 1, "grant puts gear in the pack")
+	_check(g.might == 5, "pack item does not apply stats until equipped")
+	_check(g.equip(0), "equip works from pack")
+	_check(g.might == 7, "weapon mods apply on equip (might 5 -> 7)")
+	_check(g.equipped["weapon"] == "ember_edge", "slot recorded")
+	_check(g.pack.is_empty(), "pack emptied by equip")
+	# same-slot swap stows the old piece
+	g.grant_item("rusty_blade")
+	g.equip(0)
+	_check(g.might == 6, "swap applies new weapon (might 6)")
+	_check(g.pack.size() == 1 and g.pack[0] == "ember_edge", "old weapon stowed back into pack")
+	# unequip reverts stats
+	g.unequip("weapon")
+	_check(g.might == 5, "unequip reverts might")
+	_check(g.equipped["weapon"] == "", "slot cleared")
+	# max_hp mods clamp on removal
+	var g2 = _corridor_game(52)
+	g2.grant_item("vital_seal")
+	g2.equip(0)
+	_check(g2.player.max_hp == 36, "trinket raises max hp")
+	g2.player.hp = 36
+	g2.unequip("trinket")
+	_check(g2.player.hp == 30 and g2.player.max_hp == 30, "hp clamped when max-hp gear leaves")
+	# depth gating: pool respects min_floor
+	var g3 = _corridor_game(53)
+	g3.floor_num = 1
+	for i in range(30):
+		g3._grant_random_equipment()
+	var shallow_only := true
+	for id in g3.pack:
+		if int(RogueGame.ITEM_DB[id]["min_floor"]) > 1:
+			shallow_only = false
+	_check(shallow_only, "floor-1 drops only floor-1 gear")
 
 
 func test_stairs_and_win() -> void:
