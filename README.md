@@ -46,9 +46,14 @@ EMBERDEEP_SEED=42 godot --path .    # same, via env var
 | `Q` | drink a potion (+15 HP) |
 | `E` | Ember Burst — 3×3 fire nova, 8-turn cooldown |
 | `.` | wait a turn |
-| `Enter` | descend the stairs |
+| `Enter` | descend / climb stairs (they're placed randomly, both ways) |
+| `1` `2` `3` | choose a boon when level-up offers three |
 | `R` | new run (random seed) |
 | `Esc` | quit |
+
+Every floor is warded by its boss: kill it and the down-stairs unlock. XP from kills
+levels you up; each level offers three boons, take one. Chests hold loot and rare
+relics. 100 floors, six biomes, escalating stats — good luck.
 
 ## Running the verification suite
 
@@ -58,9 +63,8 @@ godot --headless --path . -s res://tests/run_tests.gd
 
 Exits non-zero on any failure. CI-able by construction.
 
-**Status: 102/102 checks green** (last full run: rusher bot ~10% reactive / ~40%
-committed-path, suicide bot dies 50/50, zero invariant violations across ~260
-simulated games; a 1,000,000-run shard-parallel campaign runs the same checks).
+**Status: 111/111 checks green** (rusher progression + suicide-threat verified;
+a 1,000,000-run shard-parallel campaign runs the same invariants).
 
 Visuals are QA'd the same way as rules: launch with `-- --shots=DIR` and the game plays
 a scripted deterministic sequence, saving PNG frames of every important state. The agent

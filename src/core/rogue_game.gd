@@ -8,7 +8,7 @@ class_name RogueGame
 const DungeonGen := preload("res://src/core/dungeon_gen.gd")
 const EntityScript := preload("res://src/core/entity.gd")
 
-const MAX_FLOOR := 10
+const MAX_FLOOR := 100
 const VISION_RADIUS := 8
 const AGGRO_RANGE := 8
 const POTION_HEAL := 15
@@ -25,11 +25,36 @@ const ENEMY_STATS := {
 	"hound": {"hp": 10, "damage": 3, "display_name": "Cinder Hound"},
 	"shambler": {"hp": 30, "damage": 5, "display_name": "Slag Shambler"},
 	"leech": {"hp": 12, "damage": 3, "display_name": "Ember Leech"},
-	"guardian": {"hp": 55, "damage": 6, "display_name": "Ashen Guardian"},
 }
 
 const BURST_COOLDOWN := 8
 const VENT_DAMAGE := 2
+const BIOME_COUNT := 6
+
+const XP_BY_KIND := {
+	"rat": 3, "acolyte": 5, "hound": 6, "leech": 6,
+	"wraith": 9, "shambler": 10, "boss": 40,
+}
+
+const BOON_POOL := ["atk", "vit", "guard", "alchemist", "ember"]
+const BOON_TEXT := {
+	"atk": "Sharpened Ember: +2 damage",
+	"vit": "Kindled Vitality: +8 max HP",
+	"guard": "Warded Skin: +1 defense",
+	"alchemist": "Deep Pouches: potions +5 potency",
+	"ember": "Quickened Flame: burst cooldown -2",
+}
+
+const RELICS := ["ember_heart", "thick_hide", "vampfang", "ventstone"]
+
+const BOSS_PREFIX := [
+	"Ashen", "Bone", "Fungal", "Molten", "Void", "Rust",
+	"Gloom", "Sunken", "Cinder", "Obsidian", "Storm", "Grave",
+]
+const BOSS_SPECIES := [
+	"Warden", "Stalker", "Colossus", "Serpent", "Herald", "Tyrant",
+	"Maw", "Choir", "Jackal", "Idol", "Weaver", "Crown",
+]
 
 # --- state ---------------------------------------------------------------
 
@@ -56,6 +81,16 @@ var amulets := 0
 var charms := 0
 var damage_bonus := 0
 var burst_cd := 0
+var burst_cd_reduce := 0
+var burst_bonus := 0
+var potion_bonus := 0
+var level := 1
+var xp := 0
+var pending_boons: Array[String] = []
+var relics: Array[String] = []
+var cleared_floors: Array[bool] = []
+var biome := 0
+var on_up_stairs := false
 var kills := 0
 var potions_drunk := 0
 
@@ -75,6 +110,8 @@ func _init(p_seed: int) -> void:
 	seed_value = p_seed
 	rng = RandomNumberGenerator.new()
 	rng.seed = p_seed ^ 0x5EED  # gameplay rng stream, separate from dungeon gen
+	cleared_floors.resize(MAX_FLOOR + 1)
+	cleared_floors.fill(false)
 	_build_floor(1)
 	add_log("You enter the Emberdeep. Seed %d." % seed_value)
 	add_log("Descend %d floors and claim the heart below." % MAX_FLOOR)
@@ -93,6 +130,8 @@ func _build_floor(f: int) -> void:
 
 	enemies.clear()
 	items_on_floor.clear()
+	on_up_stairs = false
+	biome = (seed_value * 31 + f * 7) % BIOME_COUNT
 	explored = PackedInt32Array()
 	explored.resize(map_w * map_h)
 	explored.fill(0)
@@ -111,10 +150,29 @@ func _build_floor(f: int) -> void:
 
 	for spawn in res["enemy_spawns"]:
 		var st: Dictionary = ENEMY_STATS[spawn["kind"]]
+		# Difficulty scaling: deeper floors hit harder and soak more.
+		var mult := 1.0 + (f - 1) * 0.05
+		var dmg_extra := int((f - 1) / 10.0)
 		enemies.append(EntityScript.new(
 			_next_id, spawn["kind"], st["display_name"],
-			int(spawn["x"]), int(spawn["y"]), st["hp"], st["damage"]))
+			int(spawn["x"]), int(spawn["y"]),
+			int(round(float(st["hp"]) * mult)), int(st["damage"]) + dmg_extra))
 		_next_id += 1
+
+	# One boss per floor; it stands ON the down-stairs it wards shut.
+	if not cleared_floors[f]:
+		var pool_size := BOSS_PREFIX.size() * BOSS_SPECIES.size()
+		var idx := (seed_value + f * 13) % pool_size
+		var bname := "%s %s" % [BOSS_PREFIX[idx % BOSS_PREFIX.size()], BOSS_SPECIES[idx / BOSS_PREFIX.size()]]
+		var bpos: Vector2i = res["stairs"]
+		enemies.append(EntityScript.new(
+			_next_id, "boss", bname, bpos.x, bpos.y,
+			24 + f * 3, 2 + int(f / 4.0)))
+		_next_id += 1
+		add_log("You sense the presence of the %s. Its ward seals the way down." % bname)
+
+	for spawn in res["chest_spawns"]:
+		items_on_floor.append({"kind": "chest", "x": int(spawn["x"]), "y": int(spawn["y"])})
 
 	for spawn in res["item_spawns"]:
 		items_on_floor.append({"kind": spawn["kind"], "x": int(spawn["x"]), "y": int(spawn["y"])})
@@ -134,7 +192,8 @@ func tile_at(x: int, y: int) -> int:
 func is_walkable(x: int, y: int) -> bool:
 	var t := tile_at(x, y)
 	return t == DungeonGen.TILE_FLOOR or t == DungeonGen.TILE_STAIRS \
-		or t == DungeonGen.TILE_SHRINE or t == DungeonGen.TILE_VENT
+		or t == DungeonGen.TILE_SHRINE or t == DungeonGen.TILE_VENT \
+		or t == DungeonGen.TILE_STAIRS_UP
 
 
 func enemy_at(x: int, y: int) -> EntityScript:
@@ -170,7 +229,7 @@ func is_tile_visible(x: int, y: int) -> bool:
 # --- player actions (each returns whether a turn was consumed) -------------
 
 func try_move(dx: int, dy: int) -> bool:
-	if game_over:
+	if game_over or _boon_pending():
 		return false
 	var nx := player.x + dx
 	var ny := player.y + dy
@@ -188,12 +247,13 @@ func try_move(dx: int, dy: int) -> bool:
 	_check_shrine()
 	_check_vent()
 	on_stairs = tile_at(nx, ny) == DungeonGen.TILE_STAIRS
+	on_up_stairs = tile_at(nx, ny) == DungeonGen.TILE_STAIRS_UP
 	_end_turn()
 	return true
 
 
 func wait_turn() -> bool:
-	if game_over:
+	if game_over or _boon_pending():
 		return false
 	_end_turn()
 	return true
@@ -201,18 +261,18 @@ func wait_turn() -> bool:
 
 ## Ember Burst: a 3x3 nova around the player on a cooldown. Costs a turn.
 func use_burst() -> bool:
-	if game_over:
+	if game_over or _boon_pending():
 		return false
 	if burst_cd > 0:
 		add_log("The ember within you is still gathering. (%d turns)" % burst_cd)
 		return false
-	burst_cd = BURST_COOLDOWN
+	burst_cd = maxi(1, BURST_COOLDOWN - burst_cd_reduce)
 	_fx("burst", {"x": player.x, "y": player.y})
 	add_log("Ember bursts outward in a ring of fire!")
 	var hit_any := false
 	for e in enemies.duplicate():
 		if absi(e.x - player.x) <= 1 and absi(e.y - player.y) <= 1:
-			_attack_entity(e)
+			_attack_entity(e, burst_bonus)
 			hit_any = true
 	if not hit_any:
 		add_log("...but nothing close enough caught fire.")
@@ -229,7 +289,7 @@ func drink_potion() -> bool:
 	if player.hp >= player.max_hp:
 		add_log("You are already at full health.")
 		return false
-	var healed := mini(POTION_HEAL, player.max_hp - player.hp)
+	var healed := mini(POTION_HEAL + potion_bonus, player.max_hp - player.hp)
 	player.hp += healed
 	potions -= 1
 	potions_drunk += 1
@@ -240,10 +300,14 @@ func drink_potion() -> bool:
 
 
 func descend() -> bool:
-	if game_over:
+	if game_over or _boon_pending():
 		return false
 	if not on_stairs:
 		add_log("There are no stairs here.")
+		return false
+	var boss := ward_boss()
+	if boss != null:
+		add_log("The down-stairs are sealed by the ward of the %s." % boss.display_name)
 		return false
 	if floor_num >= MAX_FLOOR:
 		won = true
@@ -262,10 +326,86 @@ func descend() -> bool:
 	return true
 
 
+## Climb back up. Up-stairs exist from floor 2 and are randomly placed too.
+func ascend() -> bool:
+	if game_over or _boon_pending():
+		return false
+	if not on_up_stairs:
+		add_log("There are no stairs up here.")
+		return false
+	if floor_num <= 1:
+		add_log("The Emberdeep begins here. There is nothing above.")
+		return false
+	_build_floor(floor_num - 1)
+	add_log("You climb the up-stairs...")
+	return true
+
+
+func ward_boss() -> EntityScript:
+	for e in enemies:
+		if e.kind == "boss" and e.alive:
+			return e
+	return null
+
+
+func _boon_pending() -> bool:
+	return not pending_boons.is_empty()
+
+
+func _xp_need() -> int:
+	return 12 + level * 8
+
+
+func _gain_xp(n: int) -> void:
+	xp += n
+	while xp >= _xp_need():
+		xp -= _xp_need()
+		level += 1
+		_roll_boons()
+
+
+func _roll_boons() -> void:
+	var pool := BOON_POOL.duplicate()
+	for i in range(pool.size() - 1, 0, -1):
+		var j := rng.randi_range(0, i)
+		var tmp: String = pool[i]
+		pool[i] = pool[j]
+		pool[j] = tmp
+	pending_boons.clear()
+	for i in range(3):
+		pending_boons.append(pool[i])
+	_fx("levelup", {"level": level})
+	add_log("Level %d! Choose a boon: 1) %s  2) %s  3) %s" % [
+		level, BOON_TEXT[pool[0]], BOON_TEXT[pool[1]], BOON_TEXT[pool[2]]])
+
+
+func choose_boon(i: int) -> bool:
+	if pending_boons.is_empty() or i < 0 or i >= pending_boons.size():
+		return false
+	var key := pending_boons[i]
+	pending_boons.remove_at(i)
+	match key:
+		"atk":
+			damage_bonus += 2
+		"vit":
+			player.max_hp += 8
+			player.hp = mini(player.max_hp, player.hp + 8)
+		"guard":
+			charms += 1
+		"alchemist":
+			potion_bonus += 5
+		"ember":
+			burst_cd_reduce = mini(burst_cd_reduce + 2, 6)
+	# pick-one-of-three: the offers you didn't take are spent with yours
+	pending_boons.clear()
+	add_log("Boon taken: %s" % BOON_TEXT[key])
+	return true
+
+
 # --- internals ---------------------------------------------------------------
 
-func _attack_entity(foe: EntityScript) -> void:
-	var dmg := player_attack_damage()
+func _attack_entity(foe: EntityScript, bonus: int = 0) -> void:
+	var dmg := player_attack_damage() + bonus
 	foe.hp -= dmg
 	_fx("hit", {"x": foe.x, "y": foe.y, "amount": dmg, "id": foe.id})
 	if foe.hp > 0:
@@ -276,6 +416,12 @@ func _attack_entity(foe: EntityScript) -> void:
 		kills += 1
 		_fx("kill", {"x": foe.x, "y": foe.y, "kind": foe.kind, "id": foe.id})
 		add_log("The %s is destroyed!" % foe.display_name)
+		if foe.kind == "boss":
+			cleared_floors[floor_num] = true
+			add_log("The %s collapses. Its ward unravels — the way down is open." % foe.display_name)
+		_gain_xp(int(XP_BY_KIND.get(foe.kind, 3)) + (floor_num if foe.kind == "boss" else 0))
+		if relics.has("vampfang") and not game_over:
+			player.hp = mini(player.max_hp, player.hp + 1)
 		if rng.randf() < DROP_CHANCE:
 			items_on_floor.append({"kind": "potion", "x": foe.x, "y": foe.y})
 			add_log("It drops a potion.")
@@ -348,8 +494,58 @@ func _attack_player(e: EntityScript) -> void:
 func _check_vent() -> void:
 	if tile_at(player.x, player.y) != DungeonGen.TILE_VENT:
 		return
+	if relics.has("ventstone"):
+		return  # the ventstone drinks the heat
 	var dmg := maxi(1, VENT_DAMAGE - charms)
 	_hurt_player(dmg, "vent", "An ember vent sears you for %d." % dmg)
+
+
+func _open_chest() -> void:
+	_fx("chest_open", {"x": player.x, "y": player.y})
+	var roll := rng.randf()
+	if roll < 0.30:
+		potions += 1
+		add_log("The chest holds a potion. (%d carried)" % potions)
+	elif roll < 0.45:
+		player.max_hp += 4
+		player.hp = mini(player.max_hp, player.hp + 4)
+		add_log("A tonic inside the chest! Max HP +4.")
+	elif roll < 0.60:
+		charms += 1
+		add_log("An armor charm inside the chest. (%d)" % charms)
+	elif roll < 0.75:
+		amulets += 1
+		damage_bonus += 1
+		add_log("An ember amulet inside the chest. Damage +1.")
+	elif roll < 0.85:
+		_variants_relic()
+	else:
+		add_log("The chest is empty. Of course it is.")
+
+
+func _variants_relic() -> void:
+	var options: Array[String] = []
+	for r in RELICS:
+		if not relics.has(r):
+			options.append(r)
+	if options.is_empty():
+		potions += 1
+		add_log("A relic, but you already carry them all. It becomes a potion.")
+		return
+	var pick: String = options[rng.randi_range(0, options.size() - 1)]
+	relics.append(pick)
+	match pick:
+		"ember_heart":
+			burst_bonus += 2
+			add_log("RELIC — Ember Heart: burst damage +2.")
+		"thick_hide":
+			player.max_hp += 6
+			player.hp = mini(player.max_hp, player.hp + 6)
+			add_log("RELIC — Thick Hide: max HP +6.")
+		"vampfang":
+			add_log("RELIC — Vampfang: kills mend 1 HP.")
+		"ventstone":
+			add_log("RELIC — Ventstone: ember vents no longer burn you.")
 
 
 func _hurt_player(dmg: int, source: String, log_text: String) -> void:
@@ -415,6 +611,8 @@ func _check_pickups() -> void:
 				player.hp = mini(player.max_hp, player.hp + 4)
 				_fx("heal", {"x": player.x, "y": player.y, "amount": 4, "source": "tonic"})
 				add_log("You drink a tonic. Max HP +4 (now %d)." % player.max_hp)
+			elif kind == "chest":
+				_open_chest()
 
 
 func _check_shrine() -> void:
@@ -464,6 +662,8 @@ func state_hash() -> String:
 	parts.append("f%d t%d seed%d" % [floor_num, turn, seed_value])
 	parts.append("p:%d,%d,%d/%d,pot%d,amu%d,dmg%d,cha%d,bcd%d" % [
 		player.x, player.y, player.hp, player.max_hp, potions, amulets, damage_bonus, charms, burst_cd])
+	parts.append("prog:lvl%d,xp%d,rel%d,potb%d,burb%d,up%d" % [
+		level, xp, relics.size(), potion_bonus, burst_bonus, 1 if on_up_stairs else 0])
 	var sorted_enemies := enemies.duplicate()
 	sorted_enemies.sort_custom(func(a, b): return a.id < b.id)
 	for e in sorted_enemies:

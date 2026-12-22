@@ -4,15 +4,19 @@ class_name DungeonGen
 ## Seeded room-and-corridor dungeon generator.
 ## Guarantees:
 ##  - at least 2 rooms, all rooms connected by L-corridors between consecutive rooms
-##  - stairs placed in the last room's center, player start in the first room's center
-##  - enemy/item spawns only on floor tiles at Manhattan distance >= 8 from the start
+##  - player start in the first room's center
+##  - down-stairs AND up-stairs placed on RANDOM eligible floor tiles (never the
+##    start room vicinity), so every layout puts them somewhere different
+##  - enemies / items / chests / shrine / vents only on floor tiles at Manhattan
+##    distance >= MIN_SPAWN_DISTANCE from the start, never overlapping
 ## Fully deterministic for a given (seed, floor_num).
 
 const TILE_WALL := 0
 const TILE_FLOOR := 1
-const TILE_STAIRS := 2
+const TILE_STAIRS := 2      # down
 const TILE_SHRINE := 3
 const TILE_VENT := 4
+const TILE_STAIRS_UP := 5   # up
 
 const MAP_W := 48
 const MAP_H := 32
@@ -59,116 +63,148 @@ static func generate(seed_value: int, floor_num: int) -> Dictionary:
 		_carve_corridor(tiles, _room_center(rooms[i - 1]), _room_center(rooms[i]), rng)
 
 	var start := _room_center(rooms[0])
-	var stairs := _room_center(rooms[rooms.size() - 1])
-	_set_tile(tiles, stairs.x, stairs.y, TILE_STAIRS)
 
-	# Candidate spawn tiles: floor only (never stairs), far enough from the start.
+	# Candidate tiles: floor only, far enough from the start. Shuffle so every
+	# category picks from a different random spread each seed.
 	var eligible: Array[Vector2i] = []
 	for y in range(MAP_H):
 		for x in range(MAP_W):
 			if _get_tile(tiles, x, y) == TILE_FLOOR:
 				if absi(x - start.x) + absi(y - start.y) >= MIN_SPAWN_DISTANCE:
 					eligible.append(Vector2i(x, y))
-	# Shuffle deterministically so consecutive picks never overlap.
 	for i in range(eligible.size() - 1, 0, -1):
 		var j := rng.randi_range(0, i)
 		var tmp := eligible[i]
 		eligible[i] = eligible[j]
 		eligible[j] = tmp
 
-	var enemy_count := 3 + floor_num
-	if floor_num == 10:
-		enemy_count = 6  # guardian + 5 adds
-	var kinds := _enemy_kinds(rng, floor_num, enemy_count)
-
-	var enemy_spawns: Array[Dictionary] = []
 	var pick := 0
+	var taken: Array[Vector2i] = []
+
+	# --- enemies ---
+	var enemy_count := mini(3 + int(floor_num * 0.6), 14)
+	var kinds := _enemy_kinds(rng, floor_num, enemy_count)
+	var enemy_spawns: Array[Dictionary] = []
 	for kind in kinds:
-		while pick < eligible.size() and _occupied_by_spawn(enemy_spawns, eligible[pick]):
-			pick += 1
-		if pick >= eligible.size():
+		var t1 := _take(eligible, taken, pick)
+		var p: Vector2i = t1[0]
+		pick = int(t1[1])
+		if p.x < 0:
 			break
-		enemy_spawns.append({"kind": kind, "x": eligible[pick].x, "y": eligible[pick].y})
-		pick += 1
+		taken.append(p)
+		enemy_spawns.append({"kind": kind, "x": p.x, "y": p.y})
 
+	# --- items (potions, amulets, charms, tonics) ---
 	var item_spawns: Array[Dictionary] = []
-	var potion_count := rng.randi_range(1, 3)
-	for i in range(potion_count):
-		while pick < eligible.size() and _occupied_by_spawn(enemy_spawns, eligible[pick]):
-			pick += 1
-		if pick >= eligible.size():
+	var item_count := rng.randi_range(2, 4)
+	for i in range(item_count):
+		var t2 := _take(eligible, taken, pick)
+		var p2: Vector2i = t2[0]
+		pick = int(t2[1])
+		if p2.x < 0:
 			break
-		item_spawns.append({"kind": "potion", "x": eligible[pick].x, "y": eligible[pick].y})
-		pick += 1
-	if rng.randf() < 0.6:
-		while pick < eligible.size() and _occupied_by_spawn(enemy_spawns, eligible[pick]):
-			pick += 1
-		if pick < eligible.size():
-			item_spawns.append({"kind": "amulet", "x": eligible[pick].x, "y": eligible[pick].y})
-			pick += 1  # keep picks strictly monotonic so later spawns (shrines) can't collide
-	if rng.randf() < 0.35:
-		while pick < eligible.size() and _occupied_by_spawn(enemy_spawns, eligible[pick]):
-			pick += 1
-		if pick < eligible.size():
-			item_spawns.append({"kind": "charm", "x": eligible[pick].x, "y": eligible[pick].y})
-			pick += 1
-	if rng.randf() < 0.4:
-		while pick < eligible.size() and _occupied_by_spawn(enemy_spawns, eligible[pick]):
-			pick += 1
-		if pick < eligible.size():
-			item_spawns.append({"kind": "tonic", "x": eligible[pick].x, "y": eligible[pick].y})
-			pick += 1
+		taken.append(p2)
+		item_spawns.append({"kind": _pick_item(rng), "x": p2.x, "y": p2.y})
 
-	# Ember shrines: one-shot healing tiles on floors 4+, never near the start.
+	# --- treasure chests (1, plus a second on deeper floors) ---
+	var chest_count := 2 if floor_num >= 5 else 1
+	var chest_spawns: Array[Dictionary] = []
+	for i in range(chest_count):
+		var t3 := _take(eligible, taken, pick)
+		var p3: Vector2i = t3[0]
+		pick = int(t3[1])
+		if p3.x < 0:
+			break
+		taken.append(p3)
+		chest_spawns.append({"kind": "chest", "x": p3.x, "y": p3.y})
+
+	# --- shrine (floors 4+) ---
 	var shrine_spawns: Array[Dictionary] = []
 	if floor_num >= 4:
-		while pick < eligible.size() and _occupied_by_spawn(enemy_spawns, eligible[pick]):
-			pick += 1
-		if pick < eligible.size():
-			var sp := eligible[pick]
-			shrine_spawns.append({"kind": "shrine", "x": sp.x, "y": sp.y})
-			_set_tile(tiles, sp.x, sp.y, TILE_SHRINE)
-			pick += 1
+		var t4 := _take(eligible, taken, pick)
+		var p4: Vector2i = t4[0]
+		pick = int(t4[1])
+		if p4.x >= 0:
+			taken.append(p4)
+			shrine_spawns.append({"kind": "shrine", "x": p4.x, "y": p4.y})
+			_set_tile(tiles, p4.x, p4.y, TILE_SHRINE)
 
+	# --- vents (floors 3+) ---
 	var vent_spawns: Array[Dictionary] = []
 	if floor_num >= 3:
 		var vent_count := 2 if floor_num >= 7 else 1
 		for i in range(vent_count):
-			while pick < eligible.size() and _occupied_by_spawn(enemy_spawns, eligible[pick]):
-				pick += 1
-			if pick >= eligible.size():
+			var t5 := _take(eligible, taken, pick)
+			var p5: Vector2i = t5[0]
+			pick = int(t5[1])
+			if p5.x < 0:
 				break
-			var vp := eligible[pick]
-			vent_spawns.append({"kind": "vent", "x": vp.x, "y": vp.y})
-			_set_tile(tiles, vp.x, vp.y, TILE_VENT)
-			pick += 1
+			taken.append(p5)
+			vent_spawns.append({"kind": "vent", "x": p5.x, "y": p5.y})
+			_set_tile(tiles, p5.x, p5.y, TILE_VENT)
+
+	# --- stairs: down always, up from floor 2; random eligible tiles ---
+	var t6 := _take(eligible, taken, pick)
+	var stairs: Vector2i = t6[0]
+	pick = int(t6[1])
+	if stairs.x < 0:
+		stairs = _room_center(rooms[rooms.size() - 1])  # pathological fallback
+	_set_tile(tiles, stairs.x, stairs.y, TILE_STAIRS)
+
+	var upstairs := Vector2i(-1, -1)
+	if floor_num >= 2:
+		var t7 := _take(eligible, taken, pick)
+		upstairs = t7[0]
+		pick = int(t7[1])
+		if upstairs.x >= 0:
+			_set_tile(tiles, upstairs.x, upstairs.y, TILE_STAIRS_UP)
 
 	return {
 		"tiles": tiles,
 		"rooms": rooms,
 		"start": start,
 		"stairs": stairs,
+		"upstairs": upstairs,
 		"enemy_spawns": enemy_spawns,
 		"item_spawns": item_spawns,
+		"chest_spawns": chest_spawns,
 		"shrine_spawns": shrine_spawns,
 		"vent_spawns": vent_spawns,
 	}
 
 
-static func _occupied_by_spawn(spawns: Array[Dictionary], pos: Vector2i) -> bool:
-	for s in spawns:
-		if int(s["x"]) == pos.x and int(s["y"]) == pos.y:
+static func _take(eligible: Array[Vector2i], taken: Array[Vector2i], pick: int) -> Array:
+	"""Returns [position Vector2i (or (-1,-1) when exhausted), new pick cursor]."""
+	while pick < eligible.size():
+		var cand := eligible[pick]
+		pick += 1
+		if not _in_list(taken, cand):
+			return [cand, pick]
+	return [Vector2i(-1, -1), pick]
+
+
+static func _in_list(list: Array[Vector2i], v: Vector2i) -> bool:
+	for e in list:
+		if e == v:
 			return true
 	return false
 
 
+static func _pick_item(rng: RandomNumberGenerator) -> String:
+	var roll := rng.randf()
+	if roll < 0.45:
+		return "potion"
+	elif roll < 0.7:
+		return "amulet"
+	elif roll < 0.87:
+		return "tonic"
+	else:
+		return "charm"
+
+
 static func _enemy_kinds(rng: RandomNumberGenerator, floor_num: int, count: int) -> Array[String]:
 	var kinds: Array[String] = []
-	var adds := count
-	if floor_num == 10:
-		kinds.append("guardian")
-		adds = count - 1
-	for i in range(adds):
+	for i in range(count):
 		kinds.append(_pick_kind(rng, floor_num))
 	return kinds
 

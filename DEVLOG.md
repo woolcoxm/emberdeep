@@ -262,6 +262,69 @@ passive confirmed (suicide bot 50/50). That's the curve I wanted, measured two w
 Suite stays 77/77 (it keeps the stricter reactive bot as a smoke test; the marathon
 documents both policies).
 
+## 2026-12-23 — Day 5: "the game is too short, there is no stat system"
+
+> "ok really expand the game, its too short, there is no stat or leveling system,
+> there are no drops/treasure chests with loot [...] i died on level 3 even though I
+> had tons of potions because i didnt know how to drink potions [...] 100 unique
+> levels progressing in difficulty [...] one unique boss per level [...] sprites are
+> not animated [...] generate a tile set for each level [...] stairs leading to the
+> previous level and stairs leading to the next level randomly placed [...] sounds
+> cant be 8 bit noises they need to be actual sounds"
+
+A whole redesign list, most of it fair. v0.4 is the rules-layer pass; art/audio/
+tutorial follow in the next passes because presentation hangs off mechanics.
+
+**What landed (suite 111/111):**
+
+- **100 floors** with scaling stats (hp ×(1+0.05·floor), +damage every 10 floors)
+  and a biome index per floor for the upcoming tileset work.
+- **One boss per floor**, unique names by construction: 12 prefixes × 12 species =
+  144 slots, indexed `(seed + 13·floor) % 144` — 13 is invertible mod 144, so no two
+  floors in a run can collide. The boss **stands on the down-stairs it wards**: the
+  stairs refuse descent until it dies, then the ward "unravels". Cleared floors stay
+  cleared if you climb back up.
+- **Randomly placed stairs both ways**: up-stairs from floor 2, down-stairs always,
+  both on shuffled eligible tiles far from the start — every layout hides them somewhere
+  different.
+- **Chests with a depth-flavored loot table** (potions/tonics/charms/amulets/relics/
+  and a merciful 5% empty) plus four **relics** as persistent modifiers: Ember Heart
+  (+2 burst dmg), Thick Hide (+6 max HP), Vampfang (kills mend 1 HP), Ventstone
+  (vents stop burning).
+- **XP, levels, and a pick-1-of-3 boon modal**: kills grant xp; level-up offers three
+  of five boons (ATK/VIT/GUARD/potency/burst-cooldown); declined offers are spent with
+  yours. Keys 1/2/3, overlay in the UI, log line as fallback.
+
+**Bugs this round, all caught by the harness or by reading my own diff:**
+
+- Nested `func` inside a function body isn't GDScript — and lambdas capture by value,
+  so the "take a tile" closure couldn't advance its cursor anyway. Replaced with a
+  cursor-passing helper.
+- A missing closing paren on an `add_log` call, hidden while writing by the literal
+  `1)` `2)` `3)` inside the format string — the parser complained three screens later
+  at every dependent script.
+- Assigned a Dictionary to a `Vector2i` and indexed a possibly-empty array before the
+  size check (boss spawn position). The boss now spawns on the stairs tile it guards,
+  which also makes bump-to-attack the natural way to fight it.
+- Chests never spawned: the generator returns them as a separate list and the item
+  loop only read `item_spawns`.
+- **The ward soft-lock**: choose-one-of-three boons left two offers pending, and my
+  `_boon_pending()` guard blocked *everything* — including descending. Pick-one must
+  clear the rest.
+- **The bots froze in the boon modal**: the rusher stalled on floor 1 across all 60
+  seeds not because of geometry but because it leveled up and then didn't know boons
+  exist. Every bot (suite, marathon, fuzz) now answers the modal deterministically.
+  A probe script traced it turn-by-turn in ninety seconds; guessing would have taken
+  an hour.
+- Deleted the `guardian` stat entry while `test_combat` still summoned one — switched
+  the test to a shambler (damage 5 vs player hp 4: lethal, as intended).
+
+Presentation got only the minimum needed so a human can't soft-lock: boon keys and
+overlay, ascend key, up-stairs glyph, chest/boss placeholder colors, level/xp strip,
+ward status line. Animated sprite sheets, generated per-biome tilesets, synthesized
+audio and the tutorial (that potion death is a spec bug: the game must teach on first
+damage) are the next passes.
+
 ## 2026-12-22 — Day 4: "too basic atm" — expansion, and a confession
 
 > "you should be iterating and improving on the game, expanding it as well,

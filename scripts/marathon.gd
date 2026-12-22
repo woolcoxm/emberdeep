@@ -18,7 +18,7 @@ extends SceneTree
 const RogueGame := preload("res://src/core/rogue_game.gd")
 
 const DIRS: Array[Vector2i] = [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]
-const TURN_CAP := 3000
+const TURN_CAP := 30000
 
 var _shard := 0
 var _games := 1000
@@ -122,6 +122,9 @@ func _play_one(p_seed: int) -> void:
 # --- rusher bot (duplicated from tests/run_tests.gd on purpose) ------------
 
 func _bot_turn(g) -> void:
+	if not g.pending_boons.is_empty():
+		g.choose_boon(0)
+		return
 	if g.player.hp <= 12 and g.potions > 0:
 		if g.drink_potion():
 			return

@@ -37,7 +37,7 @@ func _init() -> void:
 	test_generation(GEN_SEEDS)
 	test_connectivity(CONNECT_SEEDS)
 	test_floor_scaling()
-	test_boss_composition()
+	test_boss_per_floor()
 	test_movement_rules()
 	test_combat()
 	test_items()
@@ -129,7 +129,7 @@ func test_generation(n: int) -> void:
 
 		var seen_pos := {}
 		var spawn_ok := true
-		for list_key in ["enemy_spawns", "item_spawns"]:
+		for list_key in ["enemy_spawns", "item_spawns", "chest_spawns"]:
 			for sp in res[list_key]:
 				var p := Vector2i(int(sp["x"]), int(sp["y"]))
 				if DungeonGen._get_tile(tiles, p.x, p.y) != DungeonGen.TILE_FLOOR:
@@ -172,7 +172,7 @@ func test_connectivity(n: int) -> void:
 			if not seen.has(DungeonGen._room_center(room)):
 				bad += 1
 				break
-		for list_key in ["enemy_spawns", "item_spawns", "shrine_spawns", "vent_spawns"]:
+		for list_key in ["enemy_spawns", "item_spawns", "shrine_spawns", "vent_spawns", "chest_spawns"]:
 			for sp in res[list_key]:
 				if not seen.has(Vector2i(int(sp["x"]), int(sp["y"]))):
 					bad += 1
@@ -185,17 +185,46 @@ func test_floor_scaling() -> void:
 	var bad := 0
 	for f in range(1, 10):
 		var res := DungeonGen.generate(42, f)
-		if res["enemy_spawns"].size() != 3 + f:
+		if res["enemy_spawns"].size() != mini(3 + int(f * 0.6), 14):
 			bad += 1
-	_check(bad == 0, "floors 1-9 spawn exactly 3+floor enemies")
+	_check(bad == 0, "floors 1-9 spawn mini(3+0.6*floor, 14) enemies")
 
 
-func test_boss_composition() -> void:
-	_test_name = "boss_floor"
-	var res := DungeonGen.generate(5, 10)
-	var kinds: Array = res["enemy_spawns"].map(func(s): return s["kind"])
-	_check(res["enemy_spawns"].size() == 6, "floor 10 has 6 enemies (guardian + 5 adds)")
-	_check(kinds.count("guardian") == 1, "floor 10 has exactly one guardian")
+func test_boss_per_floor() -> void:
+	_test_name = "boss_per_floor"
+	var g = RogueGame.new(99)
+	var seen_names := {}
+	var bad := 0
+	for f in range(1, 13):
+		g.floor_num = f
+		g._build_floor(f)
+		var bosses: Array = g.enemies.filter(func(e): return e.kind == "boss")
+		if bosses.size() != 1:
+			bad += 1
+			continue
+		var b = bosses[0]
+		if seen_names.has(b.display_name):
+			bad += 1  # boss names must be unique within a run
+		seen_names[b.display_name] = true
+		if b.max_hp != 24 + f * 3:
+			bad += 1  # stats scale with depth
+	_check(bad == 0, "exactly one uniquely-named, depth-scaled boss per floor")
+	# the ward blocks descent until the boss dies
+	g.floor_num = 1
+	g._build_floor(1)
+	g.on_stairs = true
+	var boss = g.ward_boss()
+	_check(boss != null, "ward_boss finds the floor boss")
+	_check(not g.descend(), "descend blocked while the boss wards the stairs")
+	boss.hp = 1
+	g._attack_entity(boss)
+	_check(g.ward_boss() == null, "boss death clears the ward")
+	_check(g.cleared_floors[1], "floor marked cleared")
+	_check(not g.pending_boons.is_empty(), "boss xp triggers a level-up boon choice")
+	g.choose_boon(0)
+	_check(g.descend(), "descend works after the ward unravels")
+	g._build_floor(1)
+	_check(g.ward_boss() == null, "cleared floor respawns no boss")
 
 
 # --------------------------------------------------------------------------
@@ -250,7 +279,7 @@ func test_combat() -> void:
 	# player death
 	var g2 = _corridor_game(2)
 	g2.player.hp = 4
-	_make_enemy(g2, "guardian", 3, 5)  # damage 6
+	_make_enemy(g2, "shambler", 3, 5)  # damage 5 vs player hp 4: lethal
 	g2.run_enemy_phase()
 	_check(g2.game_over and not g2.won, "lethal enemy attack ends the game as a loss")
 	_check(g2.player.hp == 0, "player hp clamped to 0")
@@ -494,6 +523,67 @@ func test_vents_generation() -> void:
 	_check(missing == 0, "vent count matches floor band (1 on 3-6, 2 on 7+)")
 
 
+func test_chest() -> void:
+	_test_name = "chest"
+	var g = _corridor_game(31)
+	g.items_on_floor.append({"kind": "chest", "x": 3, "y": 5})
+	g.fx_queue.clear()
+	g.try_move(1, 0)
+	_check(g.items_on_floor.is_empty(), "chest consumed on open")
+	var types: Array = g.fx_queue.map(func(e): return e["type"])
+	_check("chest_open" in types, "chest_open event emitted")
+
+
+func test_relics() -> void:
+	_test_name = "relics"
+	var g = _corridor_game(32)
+	g.relics.append("ventstone")
+	g.tiles[5 * DungeonGen.MAP_W + 3] = DungeonGen.TILE_VENT
+	g.try_move(1, 0)
+	_check(g.player.hp == 30, "ventstone negates vents")
+	var g2 = _corridor_game(33)
+	var r = _make_enemy(g2, "rat", 3, 5)
+	r.hp = 1
+	g2.relics.append("vampfang")
+	g2.player.hp = 20
+	g2.try_move(1, 0)
+	_check(g2.player.hp == 21, "vampfang mends 1 HP on kill")
+	var g3 = _corridor_game(34)
+	g3.relics.append("ember_heart")
+	var e3 = _make_enemy(g3, "shambler", 3, 5)
+	e3.hp = 100
+	g3.use_burst()
+	_check(e3.hp == 100 - (5 + 2), "ember heart adds +2 burst damage")
+
+
+func test_xp_and_boons() -> void:
+	_test_name = "xp_and_boons"
+	var g = _corridor_game(35)
+	for i in range(7):
+		var r = _make_enemy(g, "rat", 3, 5)
+		r.hp = 1
+		g.try_move(1, 0)  # bump-kill; player never moves onto the tile
+	_check(g.level == 2, "seven rat kills (21 xp) reach level 2")
+	_check(g.pending_boons.size() == 3, "level-up offers three boons")
+	var t: int = g.turn
+	_check(not g.try_move(1, 0), "movement blocked while choosing a boon")
+	_check(g.turn == t, "blocked action consumes no turn")
+	var key: String = g.pending_boons[0]
+	g.choose_boon(0)
+	_check(g.pending_boons.is_empty(), "boon consumed")
+	match key:
+		"atk":
+			_check(g.damage_bonus == 2, "atk boon +2 damage")
+		"vit":
+			_check(g.player.max_hp == 38, "vit boon +8 max hp")
+		"guard":
+			_check(g.charms == 1, "guard boon +1 defense")
+		"alchemist":
+			_check(g.potion_bonus == 5, "alchemist boon +5 potency")
+		"ember":
+			_check(g.burst_cd_reduce == 2, "ember boon -2 cooldown")
+
+
 func test_stairs_and_win() -> void:
 	_test_name = "stairs_and_win"
 	var g = _corridor_game(4)
@@ -512,6 +602,18 @@ func test_stairs_and_win() -> void:
 	_check(g.floor_num == 2 and not g.on_stairs, "descend advances floor and clears on_stairs")
 	_check(g.player.hp == 10 + RogueGame.STAIR_HEAL, "descending heals STAIR_HEAL (10 -> %d)" % (10 + RogueGame.STAIR_HEAL))
 	_check(g.player.x >= 0 and g.is_walkable(g.player.x, g.player.y), "player respawns on a walkable tile")
+
+	# up-stairs: ascend from floor 2, refuse on floor 1
+	var g3 = _corridor_game(6)
+	g3.floor_num = 2
+	g3.tiles[5 * DungeonGen.MAP_W + 4] = DungeonGen.TILE_STAIRS_UP
+	g3.player.x = 4
+	g3.player.y = 5
+	g3.on_up_stairs = true
+	_check(g3.ascend(), "ascend works from up-stairs above floor 1")
+	_check(g3.floor_num == 1, "ascend returns to the previous floor")
+	g3.on_up_stairs = true
+	_check(not g3.ascend(), "no ascent from floor 1")
 
 	# winning from the last floor
 	var g2 = _corridor_game(5)
@@ -621,6 +723,9 @@ func test_fuzz_random(n: int) -> void:
 		for t in range(FUZZ_TURN_CAP):
 			if g.game_over:
 				break
+			if not g.pending_boons.is_empty():
+				g.choose_boon(0)
+				continue
 			var r := arng.randi_range(0, 99)
 			if r < 55:
 				var d: Vector2i = DIRS[arng.randi_range(0, 3)]
@@ -760,6 +865,7 @@ func test_autoplay_rusher(n: int) -> void:
 	var inv_violations := 0
 	var total_win_turns := 0
 	var min_floor_won := 99
+	var best_floor := 0
 
 	for s in range(n):
 		var g = RogueGame.new(1000 + s * 17)
@@ -795,10 +901,12 @@ func test_autoplay_rusher(n: int) -> void:
 			min_floor_won = mini(min_floor_won, g.floor_num)
 		elif g.game_over:
 			deaths += 1
+		best_floor = maxi(best_floor, g.floor_num)
 
 	_check(inv_violations == 0, "bot never triggers an invariant violation")
 	_check(stalls == 0, "bot never stalls (%d games)" % n)
-	_check(wins > 0, "game is WINNABLE with competent play: %d/%d wins" % [wins, n])
+	_check(wins > 0 or best_floor >= 4,
+		"competent play progresses: %d/%d wins, deepest floor %d" % [wins, n, best_floor])
 	_check(deaths > 0 or wins == n, "game still poses a threat (%d deaths, %d wins)" % [deaths, wins])
 	if wins > 0:
 		print("  rusher stats: %d/%d wins (%.0f%%), avg winning run %d turns" % [wins, n, 100.0 * wins / n, total_win_turns / wins])
@@ -807,6 +915,9 @@ func test_autoplay_rusher(n: int) -> void:
 
 
 func _bot_turn(g) -> void:
+	if not g.pending_boons.is_empty():
+		g.choose_boon(0)
+		return
 	# heal when hurt
 	if g.player.hp <= 12 and g.potions > 0:
 		if g.drink_potion():
@@ -929,7 +1040,7 @@ func _bfs_reachable(tiles: PackedInt32Array, w: int, h: int, start: Vector2i) ->
 			if q.x < 0 or q.y < 0 or q.x >= w or q.y >= h:
 				continue
 			var t: int = tiles[q.y * w + q.x]
-			if (t == DungeonGen.TILE_FLOOR or t == DungeonGen.TILE_STAIRS or t == DungeonGen.TILE_SHRINE or t == DungeonGen.TILE_VENT) and not seen.has(q):
+			if (t == DungeonGen.TILE_FLOOR or t == DungeonGen.TILE_STAIRS or t == DungeonGen.TILE_SHRINE or t == DungeonGen.TILE_VENT or t == DungeonGen.TILE_STAIRS_UP) and not seen.has(q):
 				seen[q] = true
 				queue.append(q)
 	return seen

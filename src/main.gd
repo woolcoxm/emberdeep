@@ -25,6 +25,7 @@ const SPRITE_SIZE := {
 	"player": 30.0, "rat": 22.0, "acolyte": 30.0, "wraith": 32.0,
 	"hound": 26.0, "shambler": 34.0, "leech": 24.0, "guardian": 40.0,
 	"potion": 20.0, "amulet": 24.0, "charm": 22.0, "tonic": 22.0, "shrine": 28.0,
+	"chest": 24.0, "boss": 36.0,
 }
 
 const COL_BG := Color8(10, 8, 14)
@@ -44,6 +45,7 @@ const COL_ENEMY := {
 	"shambler": Color8(150, 150, 160),
 	"leech": Color8(200, 60, 60),
 	"guardian": Color8(255, 210, 62),
+	"boss": Color8(255, 90, 90),
 }
 
 var game = null
@@ -97,7 +99,7 @@ func _ready() -> void:
 
 func _new_game(p_seed: int) -> void:
 	game = RogueGameScript.new(p_seed)
-	game.add_log("WASD/arrows move (bump enemies to attack) · Q potion · . wait · Enter descend · R new run")
+	game.add_log("WASD/arrows move (bump to attack) · Q potion · E burst · Enter stairs · 1/2/3 boons · . wait · R new run")
 	_floats.clear()
 	_corpses.clear()
 	_flashes.clear()
@@ -148,7 +150,16 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_E:
 			acted = game.use_burst()
 		KEY_ENTER, KEY_KP_ENTER:
-			acted = game.descend()
+			if game.on_up_stairs:
+				acted = game.ascend()
+			else:
+				acted = game.descend()
+		KEY_1:
+			acted = game.choose_boon(0)
+		KEY_2:
+			acted = game.choose_boon(1)
+		KEY_3:
+			acted = game.choose_boon(2)
 		KEY_R:
 			_new_game(randi())
 			return
@@ -253,7 +264,8 @@ func _draw() -> void:
 			var t: int = game.tile_at(x, y)
 			var j := _tile_jitter(x, y)
 			var col: Color = COL_WALL
-			if t == DungeonGenScript.TILE_FLOOR or t == DungeonGenScript.TILE_STAIRS or t == DungeonGenScript.TILE_SHRINE:
+			if t == DungeonGenScript.TILE_FLOOR or t == DungeonGenScript.TILE_STAIRS \
+				or t == DungeonGenScript.TILE_SHRINE or t == DungeonGenScript.TILE_STAIRS_UP:
 				col = COL_FLOOR * (0.9 + 0.2 * j)
 				if j > 0.72:
 					col = col * 0.85
@@ -272,6 +284,13 @@ func _draw() -> void:
 				var sx := px.x + fmod(j * 977.0, 16.0)
 				var sy := px.y + fmod(j * 613.0, 16.0)
 				draw_rect(Rect2(Vector2(sx, sy), Vector2(2.0, 2.0)), col * 0.7, true)
+			# up-stairs: teal ascending glyph
+			if t == DungeonGenScript.TILE_STAIRS_UP and game.is_tile_visible(x, y):
+				var upulse := 0.7 + 0.3 * sin(float(now) / 260.0 + 1.5)
+				var uc: Color = Color8(120, 220, 200) * upulse
+				for i in range(3):
+					var bw2 := float(TILE) * (0.72 - 0.2 * float(i))
+					draw_rect(Rect2(px + Vector2((float(TILE) - bw2) * 0.5, TILE * 0.18 + TILE * 0.18 * float(i)), Vector2(bw2, TILE * 0.16)), uc, true)
 			# vents: dark crack with a pulsing ember core
 			if t == DungeonGenScript.TILE_VENT and game.is_tile_visible(x, y):
 				var vpulse := 0.6 + 0.4 * sin(float(now) / 220.0 + float(x * 3 + y))
@@ -397,6 +416,8 @@ func _draw_sprite(kind: String, tx: int, ty: int, mod: Color, y_off: float = 0.0
 			fb = COL_POTION
 		elif kind == "shrine":
 			fb = Color8(255, 140, 60)
+		elif kind == "chest":
+			fb = Color8(160, 110, 60)
 		draw_rect(Rect2(Vector2(cx - size_f * 0.3, bottom - size_f * 0.62), Vector2(size_f * 0.6, size_f * 0.62)), fb * mod, true)
 
 
@@ -416,6 +437,15 @@ func _draw_hud(vp: Vector2, now: int) -> void:
 	draw_string(_font, Vector2(556, 22), "Potions %d · Amulets %d · Dmg %d" % [game.potions, game.amulets, game.player_attack_damage()], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 15, Color.WHITE)
 	var burst_label := "Burst ready" if game.burst_cd == 0 else "Burst in %d" % game.burst_cd
 	draw_string(_font, Vector2(806, 22), burst_label, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 14, COL_STAIRS if game.burst_cd == 0 else Color8(150, 140, 160))
+	# level / xp strip and ward status line
+	var xp_need: int = game._xp_need()
+	var xp_frac := clampf(float(game.xp) / float(xp_need), 0.0, 1.0)
+	draw_rect(Rect2(Vector2(140, 44), Vector2(184.0, 6.0)), Color8(40, 30, 10), true)
+	draw_rect(Rect2(Vector2(140, 44), Vector2(184.0 * xp_frac, 6.0)), COL_STAIRS * 0.9, true)
+	draw_string(_font, Vector2(330, 42), "Lv %d" % game.level, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, Color8(200, 190, 210))
+	var boss_ref = game.ward_boss()
+	var ward_line := "stairs open" if boss_ref == null else "WARD: %s" % boss_ref.display_name
+	draw_string(_font, Vector2(556, 42), ward_line, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_HP_OK if boss_ref == null else COL_HP_LOW)
 	draw_string(_font, Vector2(vp.x - 260, 22), "Seed %d" % game.seed_value, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color8(160, 150, 170))
 
 	# message log panel
@@ -437,6 +467,21 @@ func _draw_hud(vp: Vector2, now: int) -> void:
 		# NOTE: with CENTER alignment the width-box starts at pos.x, so the box
 		# must start at 0 to center on screen (learned the hard way from shot 04).
 		draw_string(_font, Vector2(0, vp.y * 0.5 + 6), hint, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 16, COL_STAIRS)
+
+	# --- boon modal (blocks the dungeon until chosen) ---
+	if not game.pending_boons.is_empty():
+		draw_rect(Rect2(Vector2.ZERO, vp), Color(0, 0, 0, 0.6), true)
+		var panel := Rect2(vp.x * 0.5 - 280.0, vp.y * 0.32, 560.0, 210.0)
+		draw_rect(panel, Color(0.08, 0.06, 0.1, 0.95), true)
+		draw_rect(Rect2(panel.position, Vector2(panel.size.x, 2.0)), COL_STAIRS, true)
+		draw_string(_font, Vector2(0, vp.y * 0.38), "LEVEL %d — CHOOSE A BOON" % game.level, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 20, COL_STAIRS)
+		var by := vp.y * 0.46
+		for i in range(game.pending_boons.size()):
+			var bkey := str(game.pending_boons[i])
+			draw_string(_font, Vector2(vp.x * 0.5 - 250.0, by), "%d)  %s" % [i + 1, RogueGameScript.BOON_TEXT[bkey]], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 15, Color.WHITE)
+			by += 30.0
+		draw_string(_font, Vector2(0, vp.y * 0.32 + 190.0), "press 1 / 2 / 3 — the offers you decline are spent", HORIZONTAL_ALIGNMENT_CENTER, vp.x, 12, Color8(170, 160, 180))
+		return
 
 	# game over overlay
 	if game.game_over:
