@@ -9,7 +9,7 @@ extends Node2D
 ## deterministic sequence and save PNG frames into DIR — that is how the
 ## agent visually audits its own game without human hands.
 
-const TILE := 24
+const TILE := 32
 const RogueGameScript := preload("res://src/core/rogue_game.gd")
 const DungeonGenScript := preload("res://src/core/dungeon_gen.gd")
 
@@ -22,8 +22,8 @@ const SHOT_MOVES: Array[Vector2i] = [
 ]
 
 const SPRITE_SIZE := {
-	"player": 42.0, "rat": 30.0, "acolyte": 42.0, "wraith": 44.0,
-	"guardian": 56.0, "potion": 26.0, "amulet": 26.0, "shrine": 40.0,
+	"player": 30.0, "rat": 22.0, "acolyte": 30.0, "wraith": 32.0,
+	"guardian": 40.0, "potion": 20.0, "amulet": 24.0, "shrine": 28.0,
 }
 
 const COL_BG := Color8(10, 8, 14)
@@ -103,12 +103,15 @@ func _new_game(p_seed: int) -> void:
 
 func _build_light_mask() -> void:
 	# Radial torch mask: clear near the player, fading to darkness outward.
-	var img := Image.create(512, 512, false, Image.FORMAT_RGBA8)
-	var c := 256.0
-	for y in range(512):
-		for x in range(512):
+	var size := 768
+	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var c := float(size) * 0.5
+	var r_clear := TILE * 6.0
+	var r_fade := TILE * 11.0
+	for y in range(size):
+		for x in range(size):
 			var d := Vector2(x - c, y - c).length()
-			var a := clampf((d - 130.0) / 130.0, 0.0, 1.0) * 0.72
+			var a := clampf((d - r_clear) / (r_fade - r_clear), 0.0, 1.0) * 0.62
 			img.set_pixel(x, y, Color(0.02, 0.01, 0.05, a))
 	_light_mask_tex = ImageTexture.create_from_image(img)
 
@@ -116,7 +119,12 @@ func _build_light_mask() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if _shot_mode:
 		return
-	if not (event is InputEventKey) or not event.pressed or event.echo:
+	if not (event is InputEventKey) or not event.pressed:
+		return
+	# Movement keys accept OS key-repeat so holding a direction walks;
+	# one-shot actions ignore repeat.
+	var is_move: bool = event.keycode in [KEY_W, KEY_A, KEY_S, KEY_D, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT]
+	if event.echo and not is_move:
 		return
 	var acted := true
 	match event.keycode:
@@ -238,13 +246,13 @@ func _draw() -> void:
 			else:
 				col = COL_WALL * (0.82 + 0.36 * j)
 			if not game.is_tile_visible(x, y):
-				col = col * 0.45
+				col = col * 0.55
 			var px := Vector2(x * TILE, y * TILE) - _cam
 			draw_rect(Rect2(px, Vector2(TILE, TILE)), col, true)
 			# wall face: light the bottom edge when a walkable tile is below
 			if t == DungeonGenScript.TILE_WALL and game.is_walkable(x, y + 1):
-				draw_rect(Rect2(px + Vector2(0, TILE - 6.0), Vector2(TILE, 6.0)), col * 1.6, true)
-				draw_rect(Rect2(px + Vector2(0, TILE - 2.0), Vector2(TILE, 2.0)), col * 0.55, true)
+				draw_rect(Rect2(px + Vector2(0, TILE - TILE * 0.25), Vector2(TILE, TILE * 0.25)), col * 1.6, true)
+				draw_rect(Rect2(px + Vector2(0, TILE - TILE * 0.09), Vector2(TILE, TILE * 0.09)), col * 0.55, true)
 			# floor speckle
 			if t != DungeonGenScript.TILE_WALL and j > 0.72 and game.is_tile_visible(x, y):
 				var sx := px.x + fmod(j * 977.0, 16.0)
@@ -256,7 +264,7 @@ func _draw() -> void:
 				var sc: Color = COL_STAIRS * pulse
 				for i in range(3):
 					var bw := float(TILE) * (0.72 - 0.2 * float(i))
-					draw_rect(Rect2(px + Vector2((float(TILE) - bw) * 0.5, TILE - 5.0 - 5.0 * float(i)), Vector2(bw, 4.0)), sc, true)
+					draw_rect(Rect2(px + Vector2((float(TILE) - bw) * 0.5, TILE - TILE * 0.18 - TILE * 0.18 * float(i)), Vector2(bw, TILE * 0.16)), sc, true)
 
 	# --- shrine overlay sprites (after tiles so their overflow isn't painted over) ---
 	for y in range(y0, y1):
@@ -313,9 +321,9 @@ func _draw() -> void:
 		if ehp < int(item["max_hp"]):
 			var frac := float(ehp) / float(int(item["max_hp"]))
 			var bar_w := TILE * 0.7
-			var bx := Vector2(ex * TILE + TILE * 0.15, ey * TILE - 4.0) - _cam
-			draw_rect(Rect2(bx, Vector2(bar_w, 3.0)), Color8(40, 10, 10), true)
-			draw_rect(Rect2(bx, Vector2(bar_w * frac, 3.0)), COL_HP_LOW, true)
+			var bx := Vector2(ex * TILE + TILE * 0.15, ey * TILE - TILE * 0.18) - _cam
+			draw_rect(Rect2(bx, Vector2(bar_w, TILE * 0.12)), Color8(40, 10, 10), true)
+			draw_rect(Rect2(bx, Vector2(bar_w * frac, TILE * 0.12)), COL_HP_LOW, true)
 
 	# --- torch light mask ---
 	if _light_mask_tex != null:
@@ -342,7 +350,7 @@ func _draw_sprite(kind: String, tx: int, ty: int, mod: Color, y_off: float = 0.0
 	var size_f: float = SPRITE_SIZE.get(kind, 32.0)
 	var tex = _tex.get(kind, null)
 	var cx := tx * TILE + TILE * 0.5 - _cam.x
-	var bottom := ty * TILE + TILE - 3.0 - _cam.y + y_off
+	var bottom := ty * TILE + TILE - TILE * 0.12 - _cam.y + y_off
 	if tex != null:
 		var th := size_f
 		var tw := float(tex.get_width()) / float(tex.get_height()) * th

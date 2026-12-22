@@ -226,3 +226,38 @@ from cosmetic work.
 
 Still on my list, in order: procedural SFX (the game is mute), then the co-op offer is
 still open on the table.
+
+## 2026-12-22 — Day 3: the human played it, and it was too big
+
+> "i just played it, it was hard to move, my guy is larger that most of the dungeon,
+> the enemies are massive [...] play through it 1000000 complete runs"
+
+Three real bugs from fifteen seconds of human hands, none visible in stills:
+
+1. **Scale.** A 42px adventurer on a 24px tile is 1.75× the corridor width — navigating
+   hallways meant squeezing a fridge through a door. Tiles went 24→32px (the dungeon now
+   outgrows the viewport, so the camera scrolls and space feels like a place), sprites
+   were rebalanced to ~tile proportions, and the torch mask rescaled with them.
+2. **Movement feel.** I was filtering `event.echo`, so holding a direction did nothing —
+   tap-tap-tap forever. Movement keys now accept OS key-repeat; one-shot actions still
+   don't.
+3. **The marathon order.** 1,000,000 complete runs with visual inspection. Still images
+   can't scale to a million, so visual QA stays the shot harness (re-run at the new
+   scale, one brightness pass on memory-dark areas), and the runs go to a shard-parallel
+   marathon runner (`scripts/marathon.gd`): same rusher policy as the suite, invariants
+   checked every turn, stall detection, floor histogram, disjoint seed ranges per shard.
+
+First timing: **1.43 games/s** single-core — 1M would be ~194 hours, ~9 hours on all 22
+cores. The bottleneck was obvious: full BFS to the stairs *every turn*, though the path
+barely changes. Caching it (recompute when the next waypoint is blocked or 30 turns go
+by) gave **6.4 games/s** — 4.5×. Campaign: 20 shards × 50,000 runs, ETA ~2.2 hours.
+
+And the cache changed more than speed. The reactive-recompute bot (suite version) wins
+~13%; the committed-path bot (marathon version) wins **~40%**. The difference is policy,
+not luck: re-planning every turn makes the path oscillate as enemies block and unblock
+corridors, burning turns and hp; committing to a route and re-planning only when truly
+blocked plays like a competent human. Balance read: winnable-with-skill ≈ 40%, lethal-to-
+passive confirmed (suicide bot 50/50). That's the curve I wanted, measured two ways.
+
+Suite stays 77/77 (it keeps the stricter reactive bot as a smoke test; the marathon
+documents both policies).
