@@ -9,7 +9,7 @@ const DungeonGen := preload("res://src/core/dungeon_gen.gd")
 const EntityScript := preload("res://src/core/entity.gd")
 
 const MAX_FLOOR := 10
-const VISION_RADIUS := 7
+const VISION_RADIUS := 8
 const AGGRO_RANGE := 8
 const POTION_HEAL := 15
 const STAIR_HEAL := 10
@@ -226,6 +226,7 @@ func descend() -> bool:
 	var healed := mini(STAIR_HEAL, player.max_hp - player.hp)
 	if healed > 0:
 		player.hp += healed
+		_fx("heal", {"x": player.x, "y": player.y, "amount": healed, "source": "stairs"})
 		add_log("You catch your breath on the stairs. +%d HP." % healed)
 	return true
 
@@ -235,14 +236,14 @@ func descend() -> bool:
 func _attack_entity(foe: EntityScript) -> void:
 	var dmg := player_attack_damage()
 	foe.hp -= dmg
-	_fx("hit", {"x": foe.x, "y": foe.y, "amount": dmg})
+	_fx("hit", {"x": foe.x, "y": foe.y, "amount": dmg, "id": foe.id})
 	if foe.hp > 0:
 		add_log("You hit the %s for %d. (%d HP left)" % [foe.display_name, dmg, foe.hp])
 	else:
 		foe.alive = false
 		enemies.erase(foe)
 		kills += 1
-		_fx("kill", {"x": foe.x, "y": foe.y, "kind": foe.kind})
+		_fx("kill", {"x": foe.x, "y": foe.y, "kind": foe.kind, "id": foe.id})
 		add_log("The %s is destroyed!" % foe.display_name)
 		if rng.randf() < DROP_CHANCE:
 			items_on_floor.append({"kind": "potion", "x": foe.x, "y": foe.y})

@@ -1,15 +1,34 @@
 extends Node2D
 
-## Emberdeep presentation layer: input handling, camera, drawing.
-## All game rules live in src/core (pure logic, headlessly testable).
+## Emberdeep presentation layer: input, camera, sprites, fx, and the
+## shot-mode harness. All game rules live in src/core (pure logic); this
+## file only reads game state, drains the core's fx event queue into
+## juice (floats/flashes/shake/corpses), and draws.
+##
+## Launch with `-- --shots=DIR` to have the game play a scripted,
+## deterministic sequence and save PNG frames into DIR — that is how the
+## agent visually audits its own game without human hands.
 
 const TILE := 24
 const RogueGameScript := preload("res://src/core/rogue_game.gd")
 const DungeonGenScript := preload("res://src/core/dungeon_gen.gd")
 
+const CARDINALS: Array[Vector2i] = [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]
+const SHOT_MOVES: Array[Vector2i] = [
+	Vector2i(1, 0), Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 0),
+	Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(0, 1),
+	Vector2i(-1, 0), Vector2i(0, 1), Vector2i(1, 0), Vector2i(0, -1),
+	Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0), Vector2i(0, 1),
+]
+
+const SPRITE_SIZE := {
+	"player": 42.0, "rat": 30.0, "acolyte": 42.0, "wraith": 44.0,
+	"guardian": 56.0, "potion": 26.0, "amulet": 26.0, "shrine": 40.0,
+}
+
 const COL_BG := Color8(10, 8, 14)
-const COL_WALL := Color8(46, 36, 56)
-const COL_FLOOR := Color8(84, 69, 98)
+const COL_WALL := Color8(34, 27, 42)
+const COL_FLOOR := Color8(100, 82, 112)
 const COL_STAIRS := Color8(255, 179, 71)
 const COL_PLAYER := Color8(127, 212, 255)
 const COL_POTION := Color8(255, 93, 143)
@@ -25,32 +44,78 @@ const COL_ENEMY := {
 
 var game = null
 var _font: Font
+var _tex := {}
+var _light_mask_tex: Texture2D = null
+var _cam := Vector2.ZERO
+
+# fx visual state (presentation-only; the core just emits events)
+var _floats: Array[Dictionary] = []
+var _corpses: Array[Dictionary] = []
+var _flashes := {}            # enemy id -> expiry (msec)
+var _player_flash_until := 0
+var _shake := 0.0
+
+# shot mode
+var _shot_mode := false
+var _shot_dir := ""
+var _shot_seed := 42
+var _shot_frame := 0
 
 
 func _ready() -> void:
 	_font = ThemeDB.fallback_font
+	for kind: String in SPRITE_SIZE.keys():
+		var path := "res://assets/sprites/%s.png" % kind
+		if ResourceLoader.exists(path):
+			_tex[kind] = load(path)
+		else:
+			_tex[kind] = null
+			push_warning("Emberdeep: missing sprite " + path + " — using rect fallback")
+	_build_light_mask()
+
 	var s := -1
-	for arg in OS.get_cmdline_args():
+	var all_args: Array = OS.get_cmdline_args() + OS.get_cmdline_user_args()
+	for arg in all_args:
+		if typeof(arg) != TYPE_STRING:
+			continue
 		if arg.begins_with("--seed="):
 			s = int(arg.get_slice("=", 1))
+		elif arg.begins_with("--shots="):
+			_shot_mode = true
+			_shot_dir = arg.get_slice("=", 1)
+		elif arg.begins_with("--shotseed="):
+			_shot_seed = int(arg.get_slice("=", 1))
 	if s == -1:
-		for arg in OS.get_cmdline_user_args():
-			if arg.begins_with("--seed="):
-				s = int(arg.get_slice("=", 1))
-	if s == -1 and OS.has_environment("EMBERDEEP_SEED"):
-		s = int(OS.get_environment("EMBERDEEP_SEED"))
-	if s == -1:
-		s = randi()
+		s = _shot_seed if _shot_mode else randi()
 	_new_game(s)
 
 
 func _new_game(p_seed: int) -> void:
 	game = RogueGameScript.new(p_seed)
 	game.add_log("WASD/arrows move (bump enemies to attack) · Q potion · . wait · Enter descend · R new run")
+	_floats.clear()
+	_corpses.clear()
+	_flashes.clear()
+	_player_flash_until = 0
+	_shake = 0.0
 	queue_redraw()
 
 
+func _build_light_mask() -> void:
+	# Radial torch mask: clear near the player, fading to darkness outward.
+	var img := Image.create(512, 512, false, Image.FORMAT_RGBA8)
+	var c := 256.0
+	for y in range(512):
+		for x in range(512):
+			var d := Vector2(x - c, y - c).length()
+			var a := clampf((d - 130.0) / 130.0, 0.0, 1.0) * 0.72
+			img.set_pixel(x, y, Color(0.02, 0.01, 0.05, a))
+	_light_mask_tex = ImageTexture.create_from_image(img)
+
+
 func _unhandled_input(event: InputEvent) -> void:
+	if _shot_mode:
+		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
 	var acted := true
@@ -80,109 +145,354 @@ func _unhandled_input(event: InputEvent) -> void:
 		queue_redraw()
 
 
+func _process(delta: float) -> void:
+	if _shot_mode:
+		_shot_tick()
+	var now := Time.get_ticks_msec()
+	if game != null:
+		for ev in game.fx_queue:
+			_handle_fx(ev, now)
+		game.fx_queue.clear()
+	var kept_floats: Array[Dictionary] = []
+	for f in _floats:
+		if now - int(f["born"]) < 900:
+			kept_floats.append(f)
+	_floats = kept_floats
+	var kept_corpses: Array[Dictionary] = []
+	for c in _corpses:
+		if now - int(c["born"]) < 450:
+			kept_corpses.append(c)
+	_corpses = kept_corpses
+	_shake = maxf(0.0, _shake - delta * 22.0)
+	queue_redraw()
+
+
+# ---------------------------------------------------------------- fx handling
+
+func _handle_fx(ev: Dictionary, now: int) -> void:
+	match ev["type"]:
+		"hit":
+			_flashes[int(ev["id"])] = now + 160
+			_add_float(Vector2(int(ev["x"]), int(ev["y"])), "-%d" % int(ev["amount"]), Color8(255, 170, 90), now)
+		"kill":
+			_corpses.append({"kind": ev["kind"], "x": int(ev["x"]), "y": int(ev["y"]), "born": now})
+		"player_hurt":
+			_shake = 6.0
+			_player_flash_until = now + 200
+			_add_float(Vector2(game.player.x, game.player.y), "-%d" % int(ev["amount"]), COL_HP_LOW, now)
+		"heal":
+			_add_float(Vector2(int(ev["x"]), int(ev["y"])), "+%d" % int(ev["amount"]), COL_HP_OK, now)
+		"pickup":
+			var label := "potion!" if ev["kind"] == "potion" else "amulet!"
+			_add_float(Vector2(int(ev["x"]), int(ev["y"])), label, COL_AMULET, now)
+		_:
+			pass  # floor_change / game_over / win: the message log and overlays cover them
+
+
+func _add_float(tile_pos: Vector2i, text: String, color: Color, now: int) -> void:
+	_floats.append({
+		"pos": Vector2(tile_pos.x * TILE + TILE * 0.5, tile_pos.y * TILE - 4.0),
+		"text": text, "color": color, "born": now,
+	})
+
+
+# ---------------------------------------------------------------- drawing
+
 func _draw() -> void:
 	var vp := get_viewport_rect().size
+	var now := Time.get_ticks_msec()
 	draw_rect(Rect2(Vector2.ZERO, vp), COL_BG, true)
 	if game == null:
 		return
 
 	var map_px := Vector2(game.map_w * TILE, game.map_h * TILE)
 	var center := Vector2(game.player.x * TILE + TILE * 0.5, game.player.y * TILE + TILE * 0.5)
-	var cam := Vector2.ZERO
 	if map_px.x > vp.x:
-		cam.x = clampf(center.x - vp.x * 0.5, 0, map_px.x - vp.x)
+		_cam.x = clampf(center.x - vp.x * 0.5, 0, map_px.x - vp.x)
 	else:
-		cam.x = (map_px.x - vp.x) * 0.5
+		_cam.x = (map_px.x - vp.x) * 0.5
 	if map_px.y > vp.y:
-		cam.y = clampf(center.y - vp.y * 0.5, 0, map_px.y - vp.y)
+		_cam.y = clampf(center.y - vp.y * 0.5, 0, map_px.y - vp.y)
 	else:
-		cam.y = (map_px.y - vp.y) * 0.5
+		_cam.y = (map_px.y - vp.y) * 0.5
+	if _shake > 0.01:
+		_cam += Vector2(randf() * 2.0 - 1.0, randf() * 2.0 - 1.0) * _shake
 
-	var x0: int = maxi(0, int(cam.x / TILE))
-	var y0: int = maxi(0, int(cam.y / TILE))
-	var x1: int = mini(game.map_w, int((cam.x + vp.x) / TILE) + 2)
-	var y1: int = mini(game.map_h, int((cam.y + vp.y) / TILE) + 2)
+	var x0: int = maxi(0, int(_cam.x / TILE))
+	var y0: int = maxi(0, int(_cam.y / TILE))
+	var x1: int = mini(game.map_w, int((_cam.x + vp.x) / TILE) + 2)
+	var y1: int = mini(game.map_h, int((_cam.y + vp.y) / TILE) + 2)
 
-	# --- tiles ---
+	# --- tiles (with deterministic jitter, wall faces, speckles) ---
 	for y in range(y0, y1):
 		for x in range(x0, x1):
 			if not game.is_explored(x, y):
 				continue
 			var t: int = game.tile_at(x, y)
+			var j := _tile_jitter(x, y)
 			var col: Color = COL_WALL
-			if t == DungeonGenScript.TILE_FLOOR:
-				col = COL_FLOOR
-			elif t == DungeonGenScript.TILE_STAIRS:
-				col = COL_FLOOR
+			if t == DungeonGenScript.TILE_FLOOR or t == DungeonGenScript.TILE_STAIRS or t == DungeonGenScript.TILE_SHRINE:
+				col = COL_FLOOR * (0.9 + 0.2 * j)
+				if j > 0.72:
+					col = col * 0.85
+			else:
+				col = COL_WALL * (0.82 + 0.36 * j)
 			if not game.is_tile_visible(x, y):
 				col = col * 0.45
-			draw_rect(Rect2(Vector2(x * TILE, y * TILE) - cam, Vector2(TILE, TILE)), col, true)
+			var px := Vector2(x * TILE, y * TILE) - _cam
+			draw_rect(Rect2(px, Vector2(TILE, TILE)), col, true)
+			# wall face: light the bottom edge when a walkable tile is below
+			if t == DungeonGenScript.TILE_WALL and game.is_walkable(x, y + 1):
+				draw_rect(Rect2(px + Vector2(0, TILE - 6.0), Vector2(TILE, 6.0)), col * 1.6, true)
+				draw_rect(Rect2(px + Vector2(0, TILE - 2.0), Vector2(TILE, 2.0)), col * 0.55, true)
+			# floor speckle
+			if t != DungeonGenScript.TILE_WALL and j > 0.72 and game.is_tile_visible(x, y):
+				var sx := px.x + fmod(j * 977.0, 16.0)
+				var sy := px.y + fmod(j * 613.0, 16.0)
+				draw_rect(Rect2(Vector2(sx, sy), Vector2(2.0, 2.0)), col * 0.7, true)
+			# stairs: pulsing step glyph
 			if t == DungeonGenScript.TILE_STAIRS and game.is_tile_visible(x, y):
-				var inner := Vector2(TILE * 0.3, TILE * 0.3)
-				draw_rect(Rect2(Vector2(x * TILE, y * TILE) - cam + Vector2(TILE * 0.35, TILE * 0.35), inner), COL_STAIRS, true)
+				var pulse := 0.7 + 0.3 * sin(float(now) / 260.0)
+				var sc: Color = COL_STAIRS * pulse
+				for i in range(3):
+					var bw := float(TILE) * (0.72 - 0.2 * float(i))
+					draw_rect(Rect2(px + Vector2((float(TILE) - bw) * 0.5, TILE - 5.0 - 5.0 * float(i)), Vector2(bw, 4.0)), sc, true)
 
-	# --- items (only while their tile is visible) ---
+	# --- shrine overlay sprites (after tiles so their overflow isn't painted over) ---
+	for y in range(y0, y1):
+		for x in range(x0, x1):
+			if game.tile_at(x, y) == DungeonGenScript.TILE_SHRINE and game.is_tile_visible(x, y):
+				var pulse := 1.0 + 0.18 * sin(float(now) / 300.0 + float(x + y))
+				_draw_sprite("shrine", x, y, Color(pulse, pulse * 0.95, pulse * 0.8, 1.0))
+
+	# --- items ---
 	for it in game.items_on_floor:
-		var ix := int(it["x"])
-		var iy := int(it["y"])
+		var ix: int = int(it["x"])
+		var iy: int = int(it["y"])
 		if not game.is_tile_visible(ix, iy):
 			continue
-		var icol: Color = COL_POTION if it["kind"] == "potion" else COL_AMULET
-		draw_rect(Rect2(Vector2(ix * TILE, iy * TILE) - cam + Vector2(TILE * 0.35, TILE * 0.35), Vector2(TILE * 0.3, TILE * 0.3)), icol, true)
+		var kind := "potion" if it["kind"] == "potion" else "amulet"
+		var bob_i := sin(float(now) / 400.0 + float(ix + iy)) * 1.5
+		_draw_sprite(kind, ix, iy, Color.WHITE, bob_i)
 
-	# --- enemies ---
+	# --- corpses (fade + sink) ---
+	for c in _corpses:
+		var age := clampf(float(now - int(c["born"])) / 450.0, 0.0, 1.0)
+		_draw_sprite(c["kind"], int(c["x"]), int(c["y"]), Color(1, 1, 1, 1.0 - age), age * 8.0)
+
+	# --- entities, painter's order (lower tiles drawn in front of higher ones) ---
+	var draw_list: Array[Dictionary] = []
 	for e in game.enemies:
 		if not game.is_tile_visible(e.x, e.y):
 			continue
-		var ecol: Color = COL_ENEMY.get(e.kind, Color.MAGENTA)
-		draw_rect(Rect2(Vector2(e.x * TILE, e.y * TILE) - cam + Vector2(TILE * 0.2, TILE * 0.2), Vector2(TILE * 0.6, TILE * 0.6)), ecol, true)
-		if e.hp < e.max_hp:
-			var frac := float(e.hp) / float(e.max_hp)
-			var bar_w := TILE * 0.6
-			draw_rect(Rect2(Vector2(e.x * TILE, e.y * TILE) - cam + Vector2(TILE * 0.2, TILE * 0.08), Vector2(bar_w, 3)), Color8(40, 10, 10), true)
-			draw_rect(Rect2(Vector2(e.x * TILE, e.y * TILE) - cam + Vector2(TILE * 0.2, TILE * 0.08), Vector2(bar_w * frac, 3)), COL_HP_LOW, true)
+		draw_list.append({"y": e.y, "x": e.x, "kind": e.kind, "id": e.id, "hp": e.hp, "max_hp": e.max_hp})
+	draw_list.append({"y": game.player.y, "x": game.player.x, "kind": "player", "id": -1, "hp": game.player.hp, "max_hp": game.player.max_hp})
+	draw_list.sort_custom(func(a, b):
+		if int(a["y"]) != int(b["y"]):
+			return int(a["y"]) < int(b["y"])
+		return int(a["x"]) < int(b["x"]))
+	for item in draw_list:
+		var kind := str(item["kind"])
+		var ex: int = int(item["x"])
+		var ey: int = int(item["y"])
+		var emod := Color.WHITE
+		var bob := 0.0
+		if kind == "player":
+			if now < _player_flash_until:
+				emod = Color(2.1, 1.7, 1.7, 1.0)
+			bob = sin(float(now) / 380.0) * 1.2
+		else:
+			var eid := int(item["id"])
+			if _flashes.has(eid) and now < int(_flashes[eid]):
+				emod = Color(2.4, 2.4, 2.4, 1.0)
+			bob = sin(float(now) / 320.0 + float(eid) * 1.7) * 1.4
+		_draw_sprite(kind, ex, ey, emod, bob)
+		if kind == "player":
+			continue  # player HP lives in the HUD, not a bar over the head
+		var ehp: int = int(item["hp"])
+		if ehp < int(item["max_hp"]):
+			var frac := float(ehp) / float(int(item["max_hp"]))
+			var bar_w := TILE * 0.7
+			var bx := Vector2(ex * TILE + TILE * 0.15, ey * TILE - 4.0) - _cam
+			draw_rect(Rect2(bx, Vector2(bar_w, 3.0)), Color8(40, 10, 10), true)
+			draw_rect(Rect2(bx, Vector2(bar_w * frac, 3.0)), COL_HP_LOW, true)
 
-	# --- player ---
-	draw_rect(Rect2(Vector2(game.player.x * TILE, game.player.y * TILE) - cam + Vector2(TILE * 0.2, TILE * 0.2), Vector2(TILE * 0.6, TILE * 0.6)), COL_PLAYER, true)
+	# --- torch light mask ---
+	if _light_mask_tex != null:
+		var flick := 0.92 + 0.08 * sin(float(now) / 400.0)
+		var mpos := Vector2(game.player.x * TILE + TILE * 0.5 - 256.0, game.player.y * TILE + TILE * 0.5 - 256.0) - _cam
+		draw_texture(_light_mask_tex, mpos, Color(1, 1, 1, flick))
 
-	# --- HUD: top bar ---
-	# NOTE: Godot 4.8 signature (probed via ClassDB, see scripts/probe2.gd):
-	# draw_string(font, pos, text, alignment, width, font_size, modulate, ...)
+	# --- floating combat text ---
+	for f in _floats:
+		var fage := clampf(float(now - int(f["born"])) / 900.0, 0.0, 1.0)
+		var fc: Color = f["color"]
+		fc.a = 1.0 - fage
+		var fpos := Vector2(f["pos"].x - 60.0, f["pos"].y - fage * 26.0) - _cam
+		draw_string(_font, fpos, f["text"], HORIZONTAL_ALIGNMENT_CENTER, 120.0, 14, fc)
+
+	_draw_hud(vp, now)
+
+
+func _tile_jitter(x: int, y: int) -> float:
+	return float(((x * 73856093) ^ (y * 19349663)) % 100) / 100.0
+
+
+func _draw_sprite(kind: String, tx: int, ty: int, mod: Color, y_off: float = 0.0) -> void:
+	var size_f: float = SPRITE_SIZE.get(kind, 32.0)
+	var tex = _tex.get(kind, null)
+	var cx := tx * TILE + TILE * 0.5 - _cam.x
+	var bottom := ty * TILE + TILE - 3.0 - _cam.y + y_off
+	if tex != null:
+		var th := size_f
+		var tw := float(tex.get_width()) / float(tex.get_height()) * th
+		draw_texture(tex, Vector2(cx - tw * 0.5, bottom - th), mod)
+	else:
+		var fb: Color = COL_ENEMY.get(kind, COL_AMULET)
+		if kind == "player":
+			fb = COL_PLAYER
+		elif kind == "potion":
+			fb = COL_POTION
+		elif kind == "shrine":
+			fb = Color8(255, 140, 60)
+		draw_rect(Rect2(Vector2(cx - size_f * 0.3, bottom - size_f * 0.62), Vector2(size_f * 0.6, size_f * 0.62)), fb * mod, true)
+
+
+func _draw_hud(vp: Vector2, now: int) -> void:
+	# top bar
 	draw_rect(Rect2(Vector2.ZERO, Vector2(vp.x, 54)), Color(0, 0, 0, 0.55), true)
+	draw_rect(Rect2(Vector2(0, 52.0), Vector2(vp.x, 2.0)), COL_STAIRS * 0.6, true)
 	draw_string(_font, Vector2(12, 22), "EMBERDEEP", HORIZONTAL_ALIGNMENT_LEFT, -1.0, 16, COL_STAIRS)
 	var hp_frac := float(game.player.hp) / float(game.player.max_hp)
 	var hp_col: Color = COL_HP_OK if hp_frac > 0.34 else COL_HP_LOW
-	draw_rect(Rect2(Vector2(140, 10), Vector2(180, 14)), Color8(40, 10, 10), true)
-	draw_rect(Rect2(Vector2(140, 10), Vector2(180 * hp_frac, 14)), hp_col, true)
-	draw_string(_font, Vector2(140, 42), "HP %d/%d" % [game.player.hp, game.player.max_hp], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color.WHITE)
-	draw_string(_font, Vector2(340, 22), "Floor %d/%d" % [game.floor_num, RogueGameScript.MAX_FLOOR], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 16, Color.WHITE)
+	draw_rect(Rect2(Vector2(140, 10), Vector2(184.0, 18.0)), Color8(40, 10, 10), true)
+	draw_rect(Rect2(Vector2(140, 10), Vector2(184.0 * hp_frac, 18.0)), hp_col, true)
+	draw_rect(Rect2(Vector2(140, 10), Vector2(184.0, 18.0)), Color(0, 0, 0, 0), false)
+	draw_string(_font, Vector2(146, 25), "%d/%d" % [game.player.hp, game.player.max_hp], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color.WHITE)
+	draw_string(_font, Vector2(344, 22), "Floor %d/%d" % [game.floor_num, RogueGameScript.MAX_FLOOR], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 16, Color.WHITE)
 	draw_string(_font, Vector2(460, 22), "Turn %d" % game.turn, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 16, Color.WHITE)
-	draw_string(_font, Vector2(560, 22), "Potions %d · Amulets %d · Damage %d" % [game.potions, game.amulets, game.player_attack_damage()], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 15, Color.WHITE)
-	draw_string(_font, Vector2(vp.x - 300, 22), "Seed %d" % game.seed_value, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color8(160, 150, 170))
+	draw_string(_font, Vector2(556, 22), "Potions %d · Amulets %d · Dmg %d" % [game.potions, game.amulets, game.player_attack_damage()], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 15, Color.WHITE)
+	draw_string(_font, Vector2(vp.x - 260, 22), "Seed %d" % game.seed_value, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color8(160, 150, 170))
 
-	# --- message log (bottom) ---
+	# message log panel
 	var log_start := maxi(0, game.log_lines.size() - 6)
+	var n_lines: int = game.log_lines.size() - log_start
+	if n_lines > 0:
+		draw_rect(Rect2(Vector2(4, vp.y - 14.0 - 18.0 * float(n_lines)), Vector2(vp.x - 8.0, 18.0 * float(n_lines) + 12.0)), Color(0, 0, 0, 0.45), true)
 	var ly := vp.y - 16.0
 	for i in range(game.log_lines.size() - 1, log_start - 1, -1):
 		draw_string(_font, Vector2(12, ly), game.log_lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color8(220, 210, 230))
 		ly -= 18.0
 
-	# --- descend hint (properly centered via alignment+width) ---
+	# descend hint
 	if game.on_stairs and not game.game_over:
 		var hint := "Press ENTER to descend to floor %d" % (game.floor_num + 1)
 		if game.floor_num >= RogueGameScript.MAX_FLOOR:
 			hint = "Press ENTER to claim the Emberdeep"
 		draw_rect(Rect2(Vector2(0, vp.y * 0.5 - 14), Vector2(vp.x, 30)), Color(0, 0, 0, 0.5), true)
-		draw_string(_font, Vector2(vp.x * 0.5, vp.y * 0.5 + 6), hint, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 16, COL_STAIRS)
+		# NOTE: with CENTER alignment the width-box starts at pos.x, so the box
+		# must start at 0 to center on screen (learned the hard way from shot 04).
+		draw_string(_font, Vector2(0, vp.y * 0.5 + 6), hint, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 16, COL_STAIRS)
 
-	# --- game over overlay ---
+	# game over overlay
 	if game.game_over:
 		draw_rect(Rect2(Vector2.ZERO, vp), Color(0, 0, 0, 0.72), true)
 		var title := "YOU CLAIMED THE EMBERDEEP"
 		if not game.won:
 			title = "YOU DIED"
 		var title_col: Color = COL_STAIRS if game.won else COL_HP_LOW
-		draw_string(_font, Vector2(vp.x * 0.5, vp.y * 0.44), title, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 32, title_col)
-		var stats := "Floor %d · Turn %d · Seed %d · Amulets %d" % [game.floor_num, game.turn, game.seed_value, game.amulets]
-		draw_string(_font, Vector2(vp.x * 0.5, vp.y * 0.54), stats, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 16, Color.WHITE)
-		draw_string(_font, Vector2(vp.x * 0.5, vp.y * 0.60), "Press R for a new run · ESC to quit", HORIZONTAL_ALIGNMENT_CENTER, vp.x, 14, Color8(180, 170, 190))
+		draw_string(_font, Vector2(0, vp.y * 0.44), title, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 32, title_col)
+		var stats := "Floor %d · Turn %d · Seed %d" % [game.floor_num, game.turn, game.seed_value]
+		draw_string(_font, Vector2(0, vp.y * 0.54), stats, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 16, Color.WHITE)
+		var stats2 := "Kills %d · Potions drunk %d · Amulets %d" % [game.kills, game.potions_drunk, game.amulets]
+		draw_string(_font, Vector2(0, vp.y * 0.585), stats2, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 14, Color8(200, 190, 210))
+		draw_string(_font, Vector2(0, vp.y * 0.63), "Press R for a new run · ESC to quit", HORIZONTAL_ALIGNMENT_CENTER, vp.x, 14, Color8(180, 170, 190))
+
+
+# ---------------------------------------------------------------- shot mode
+
+func _shot_tick() -> void:
+	_shot_frame += 1
+	var f := _shot_frame
+	if f >= 4 and f <= 40:
+		var d: Vector2i = SHOT_MOVES[(f - 4) % SHOT_MOVES.size()]
+		if not game.try_move(d.x, d.y):
+			# scripted walker must actually explore, not grind against walls
+			for alt in CARDINALS:
+				if game.try_move(alt.x, alt.y):
+					break
+	match f:
+		2:
+			_capture("01_start")
+		46:
+			_capture("02_explored")
+		50:
+			_setup_combat_shot()
+		56:
+			_capture("03_combat")
+		60:
+			_setup_hint_shot()
+		66:
+			_capture("04_stairs_hint")
+		70:
+			_setup_death_shot()
+		78:
+			_capture("05_death")
+		82:
+			game = RogueGameScript.new(_shot_seed)
+			game.won = true
+			game.game_over = true
+			_floats.clear()
+			_corpses.clear()
+			_flashes.clear()
+		88:
+			_capture("06_win")
+		94:
+			get_tree().quit()
+
+
+func _capture(tag: String) -> void:
+	var img := get_viewport().get_texture().get_image()
+	var path := _shot_dir + "/" + tag + ".png"
+	img.save_png(path)
+	print("[shot] ", path)
+
+
+func _setup_combat_shot() -> void:
+	if game.enemies.is_empty():
+		return
+	var target = game.enemies[0]
+	for e in game.enemies:
+		var dd: int = absi(e.x - game.player.x) + absi(e.y - game.player.y)
+		var dt: int = absi(target.x - game.player.x) + absi(target.y - game.player.y)
+		if dd < dt:
+			target = e
+	for d in CARDINALS:
+		var nx: int = target.x + d.x
+		var ny: int = target.y + d.y
+		if game.is_walkable(nx, ny) and game.enemy_at(nx, ny) == null:
+			game.player.x = nx
+			game.player.y = ny
+			break
+	game.try_move(signi(target.x - game.player.x), signi(target.y - game.player.y))
+
+
+func _setup_hint_shot() -> void:
+	game.player.x = game.stairs_pos.x
+	game.player.y = game.stairs_pos.y
+	game.on_stairs = true
+
+
+func _setup_death_shot() -> void:
+	if game.enemies.is_empty():
+		return
+	var e = game.enemies[0]
+	for d in CARDINALS:
+		var nx: int = game.player.x + d.x
+		var ny: int = game.player.y + d.y
+		if game.is_walkable(nx, ny):
+			e.x = nx
+			e.y = ny
+			break
+	game.player.hp = 1
+	game.run_enemy_phase()

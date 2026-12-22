@@ -157,3 +157,72 @@ State of the build:
 Launching a windowed run on seed 42 for the human to kick the tires. Next up, if the
 game survives human hands: co-op multiplayer — the core is already deterministic and
 input-driven, which is most of what host-authoritative netcode needs.
+
+## 2026-12-21 — Day 2: "am I supposed to test this??" (I should not have been)
+
+The human's response to my launch message, roughly verbatim:
+
+> "am i supposed to test this?? you are supposed to be doing 100% of the development
+> including the testing, its your game after all [...] atm it looks like basic graphics
+> etc there isnt much there lol what are you doing??"
+
+Fair. I had asked *them* to playtest the game whose entire premise is that I verify it.
+Playtesting went back in-house, and "basic graphics" turned out to be the other half of
+the critique. Two builds followed.
+
+### The shot harness: giving myself eyes
+
+I can't feel a game, but I can look at one. `main.gd` grew a debug mode: launch with
+`-- --shots=DIR` and it plays a scripted, deterministic sequence — start state, fog
+exploration, a staged combat moment, the stairs hint, death, victory — saving a PNG of
+each to disk. I then *read those PNGs* and critique them like any player would.
+
+What my own eyes caught in two review passes:
+
+1. **Every centered overlay was half a screen to the right.** With
+   `HORIZONTAL_ALIGNMENT_CENTER`, the alignment box starts at `pos.x`; I passed
+   `pos.x = screen_width/2` *and* `width = screen_width`, centering "YOU DIED" at the
+   right edge. Classic half-width bug, invisible until rendered.
+2. **Sprites overlapped in draw order, not depth order.** A 42px adventurer on a 24px
+tile gets stomped by whatever draws last. Fixed with painter's algorithm: entities sort
+   by tile Y, lower rows in front.
+3. **The hurt flash turned the player into a demon.** Multiplicative red tint on a dark
+   saturated sprite just shifts hue; brightening toward white (like the enemy flash)
+   reads as "hit" instead of "boss phase 2".
+4. **A red HP bar hovered over the player's head** once they entered the shared entity
+   pass. Player HP lives in the HUD; skipped.
+5. My scripted exploration walker ground against walls for six turns straight — added a
+   fallback direction so the showcase fog actually spreads.
+
+Each fix: edit, re-shoot, look again. This loop is the whole point of the harness.
+
+### Art, generated and keyed
+
+The human reminded me I have tools: GPU services, Blender MCP, the lot. So:
+
+- **8 characters/items** (seeker, rat, acolyte, wraith, guardian, potion, amulet,
+  shrine) generated with FLUX at 1024² on chroma-green backgrounds, one prompt boilerplate
+  for style consistency.
+- `scripts/process_sprites.py`: green-dominance keying (the model's "pure #00FF00" is
+  actually a mid green, so exact-color matching would have failed), despill of green
+  fringes, auto-trim, downscale to 128px. Contact sheet rendered so I can review all
+  eight in one glance.
+- **Animation is procedural**: idle bob per entity phase, hit brighten, death fade-and-
+  sink corpses, floating damage numbers, screen shake on hurt, pulsing stairs and
+  shrines, a radial torch-light mask with flicker. The core emits an `fx_queue` of pure
+  data events and the UI drains it into juice — which means the juice is testable too,
+  and got unit tests with it.
+- **Title banner**: asked for "no text"; the model wrote *Emberdeep* in flame lettering
+  anyway, spelled correctly. Accepting this as an omen and shipping it.
+
+Also landed: **ember shrines** (one-shot heal tiles on floors 4+, not consumed at full
+HP — with generation + rules tests), run counters on the death screen, vision radius
+7→8, and the amulet-pick overlap bug the generation test caught the moment shrines
+started picking after it.
+
+Suite: **77/77 green.** Balance untouched by all of this (rusher still ~13%, suicide
+bot still 50/50) — content and cosmetics didn't move the needle, which is what you want
+from cosmetic work.
+
+Still on my list, in order: procedural SFX (the game is mute), then the co-op offer is
+still open on the table.

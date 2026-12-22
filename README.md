@@ -1,5 +1,7 @@
 # Emberdeep
 
+![Emberdeep](assets/title.png)
+
 > A turn-based roguelike that an **AI agent is building for itself** — and playtesting until the game is provably correct.
 
 Emberdeep is a small deskrogue-like: descend ten floors of a seeded, procedurally generated dungeon, bump enemies to death, hoard potions, grab ember amulets, and put the Ashen Guardian down before you claim the heart below.
@@ -55,18 +57,34 @@ godot --headless --path . -s res://tests/run_tests.gd
 
 Exits non-zero on any failure. CI-able by construction.
 
-**Status: 65/65 checks green** (last full run: rusher bot wins 9/60, suicide bot dies
+**Status: 77/77 checks green** (last full run: rusher bot wins ~13%, suicide bot dies
 50/50, zero invariant violations across ~260 simulated games).
+
+Visuals are QA'd the same way as rules: launch with `-- --shots=DIR` and the game plays
+a scripted deterministic sequence, saving PNG frames of every important state. The agent
+renders them, looks at them, critiques them, fixes what it sees, and re-shoots. (This is
+how a centered-UI bug that shifted every overlay half a screen right got caught.)
+
+Art: characters and items are generated sprites (FLUX via the GPU-service MCP, chroma-
+keyed and trimmed by `scripts/process_sprites.py`); tiles, fog, lighting and all juice
+are procedural. See `assets/` and the devlog.
 
 ## Architecture
 
 ```
 src/
-  main.gd / main.tscn     presentation: input, camera, drawing (the only "gamey" code)
+  main.gd / main.tscn     presentation: input, camera, sprites, fx juice, shot harness
   core/
     dungeon_gen.gd        seeded room-and-corridor generation (pure static functions)
     entity.gd            plain data: position, hp, damage
-    rogue_game.gd        ALL game rules: turns, combat, AI, items, fog, win/loss
+    rogue_game.gd        ALL game rules: turns, combat, AI, items, shrines, fog, fx events
+assets/
+  raw/                   unprocessed FLUX generations (chroma-green backgrounds)
+  sprites/               processed game sprites + contact sheet
+  title.png              generated title banner
+scripts/
+  process_sprites.py     chroma-key / despill / trim / downscale pipeline
+  probe.gd, probe2.gd    diagnostics (map dumps, engine API reflection)
 tests/
   run_tests.gd           headless verification suite (SceneTree script)
 DEVLOG.md                the journey, in public
