@@ -12,6 +12,7 @@ var y: int
 var hp: int
 var max_hp: int
 var damage: int
+var boss_trait: String = ""   # bosses: charger / summoner / warden
 var alive: bool = true
 
 

@@ -167,11 +167,15 @@ func _build_floor(f: int) -> void:
 		var idx := (seed_value + f * 13) % pool_size
 		var bname := "%s %s" % [BOSS_PREFIX[idx % BOSS_PREFIX.size()], BOSS_SPECIES[idx / BOSS_PREFIX.size()]]
 		var bpos: Vector2i = res["stairs"]
-		enemies.append(EntityScript.new(
+		var traits := ["charger", "summoner", "warden"]
+		var btrait: String = traits[(seed_value + f * 29) % 3]
+		var boss_e := EntityScript.new(
 			_next_id, "boss", bname, bpos.x, bpos.y,
-			24 + f * 3, 2 + int(f / 4.0)))
+			24 + f * 3, 2 + int(f / 4.0))
+		boss_e.boss_trait = btrait
+		enemies.append(boss_e)
 		_next_id += 1
-		add_log("You sense the presence of the %s. Its ward seals the way down." % bname)
+		add_log("You sense the presence of the %s, a %s. Its ward seals the way down." % [bname, btrait])
 
 	for spawn in res["chest_spawns"]:
 		items_on_floor.append({"kind": "chest", "x": int(spawn["x"]), "y": int(spawn["y"])})
@@ -431,6 +435,8 @@ func choose_boon(i: int) -> bool:
 func _attack_entity(foe: EntityScript, bonus: int = 0) -> void:
 	var dmg := player_attack_damage() + bonus
 	foe.hp -= dmg
+	if foe.kind == "boss" and foe.boss_trait == "warden":
+		_hurt_player(1, "warden", "Thorns of the warder bite you for 1.")
 	_fx("hit", {"x": foe.x, "y": foe.y, "amount": dmg, "id": foe.id})
 	if foe.hp > 0:
 		add_log("You hit the %s for %d. (%d HP left)" % [foe.display_name, dmg, foe.hp])
@@ -472,9 +478,13 @@ func _enemy_act(e: EntityScript) -> void:
 	if e.is_adjacent_to(player):
 		_attack_player(e)
 		return
+	if e.kind == "boss" and e.boss_trait == "summoner" and turn % 5 == 0:
+		_summon_rat(e)
 	# Speeds: hounds take two steps; shamblers move on alternate turns only.
 	var moves := 1
-	if e.kind == "hound":
+	if e.kind == "boss" and e.boss_trait == "charger":
+		moves = 2
+	elif e.kind == "hound":
 		moves = 2
 	elif e.kind == "shambler" and (turn + e.id) % 2 != 0:
 		moves = 0
@@ -513,6 +523,20 @@ func _attack_player(e: EntityScript) -> void:
 			e.hp += healed
 			_fx("heal", {"x": e.x, "y": e.y, "amount": healed, "source": "leech"})
 			add_log("The %s drinks the blood. +%d HP." % [e.display_name, healed])
+
+
+func _summon_rat(e: EntityScript) -> void:
+	for d in [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]:
+		var nx: int = e.x + d.x
+		var ny: int = e.y + d.y
+		if is_walkable(nx, ny) and enemy_at(nx, ny) == null and not (nx == player.x and ny == player.y):
+			var rat := EntityScript.new(_next_id, "rat", "Summoned Rat", nx, ny,
+				int(round(8.0 * (1.0 + (floor_num - 1) * 0.05))), 2)
+			_next_id += 1
+			enemies.append(rat)
+			_fx("summon", {"x": nx, "y": ny})
+			add_log("The %s calls a rat from the dark!" % e.display_name)
+			return
 
 
 func _check_vent() -> void:

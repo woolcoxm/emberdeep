@@ -38,6 +38,7 @@ func _init() -> void:
 	test_connectivity(CONNECT_SEEDS)
 	test_floor_scaling()
 	test_boss_per_floor()
+	test_boss_traits()
 	test_movement_rules()
 	test_combat()
 	test_items()
@@ -586,6 +587,38 @@ func test_xp_and_boons() -> void:
 			_check(g.burst_cd_reduce == 2, "ember boon -2 cooldown")
 		"luck":
 			_check(g.luck == 1, "luck boon +1 luck")
+
+
+func test_boss_traits() -> void:
+	_test_name = "boss_traits"
+	# charger closes two tiles in one aggro phase
+	var g = _corridor_game(41)
+	var b = _add_boss(g, "charger", 7, 5)
+	g.run_enemy_phase()
+	_check(b.x == 5 and b.y == 5, "charger boss covers two tiles per aggro phase")
+	# summoner calls a rat on every fifth turn
+	var g2 = _corridor_game(42)
+	var b2 = _add_boss(g2, "summoner", 6, 5)
+	g2.turn = 5
+	g2.run_enemy_phase()
+	var rats := 0
+	for e in g2.enemies:
+		if e.kind == "rat":
+			rats += 1
+	_check(rats == 1, "summoner boss calls exactly one rat on turn % 5 == 0")
+	# warden thorns bite the attacker (direct attack: no counter-attack in play)
+	var g3 = _corridor_game(43)
+	var b3 = _add_boss(g3, "warden", 6, 5)
+	g3._attack_entity(b3)
+	_check(g3.player.hp == 29, "warden thorns deal 1 damage to the attacker")
+	_check(b3.hp == 40 - 5, "warden still takes normal damage")
+
+
+func _add_boss(g, btrait: String, x: int, y: int):
+	var b = EntityScript.new(9100, "boss", "Test Warden", x, y, 40, 4)
+	b.boss_trait = btrait
+	g.enemies.append(b)
+	return b
 
 
 func test_stairs_and_win() -> void:

@@ -496,6 +496,8 @@ func _draw() -> void:
 			if _flashes.has(eid) and now < int(_flashes[eid]):
 				emod = Color(2.4, 2.4, 2.4, 1.0)
 			bob = sin(float(now) / 320.0 + float(eid) * 1.7) * 1.4
+		var shadow_c := Vector2(ex * TILE + TILE * 0.5 - _cam.x, ey * TILE + TILE * 0.86 - _cam.y)
+		draw_rect(Rect2(shadow_c + Vector2(-TILE * 0.28, 0), Vector2(TILE * 0.56, 4.0)), Color(0, 0, 0, 0.35), true)
 		_draw_sprite(kind, ex, ey, emod, bob, int(item["id"]))
 		if kind == "player":
 			continue  # player HP lives in the HUD, not a bar over the head
@@ -596,7 +598,7 @@ func _draw_hud(vp: Vector2, now: int) -> void:
 	draw_rect(Rect2(Vector2(140, 44), Vector2(184.0 * xp_frac, 6.0)), COL_STAIRS * 0.9, true)
 	draw_string(_font, Vector2(330, 42), "Lv %d" % game.level, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, Color8(200, 190, 210))
 	var boss_ref = game.ward_boss()
-	var ward_line := "stairs open" if boss_ref == null else "WARD: %s" % boss_ref.display_name
+	var ward_line := "stairs open" if boss_ref == null else "WARD: %s (%s)" % [boss_ref.display_name, boss_ref.boss_trait]
 	draw_string(_font, Vector2(556, 42), ward_line, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_HP_OK if boss_ref == null else COL_HP_LOW)
 	draw_string(_font, Vector2(vp.x - 260, 22), "Seed %d" % game.seed_value, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color8(160, 150, 170))
 
