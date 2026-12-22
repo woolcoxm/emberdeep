@@ -36,13 +36,14 @@ const XP_BY_KIND := {
 	"wraith": 9, "shambler": 10, "boss": 40,
 }
 
-const BOON_POOL := ["atk", "vit", "guard", "alchemist", "ember"]
+const BOON_POOL := ["atk", "vit", "guard", "alchemist", "ember", "luck"]
 const BOON_TEXT := {
-	"atk": "Sharpened Ember: +2 damage",
+	"atk": "Sharpened Ember: +2 might",
 	"vit": "Kindled Vitality: +8 max HP",
 	"guard": "Warded Skin: +1 defense",
 	"alchemist": "Deep Pouches: potions +5 potency",
 	"ember": "Quickened Flame: burst cooldown -2",
+	"luck": "Fortune's Eye: +1 luck",
 }
 
 const RELICS := ["ember_heart", "thick_hide", "vampfang", "ventstone"]
@@ -76,10 +77,11 @@ var items_on_floor: Array = []   # [{"kind": "potion"|"amulet", "x": int, "y": i
 var explored := PackedInt32Array()
 var visible_tiles := PackedInt32Array()
 
-var potions := 2
+var inventory := {"potion": 2, "tonic": 0}
 var amulets := 0
+var might := 5
 var charms := 0
-var damage_bonus := 0
+var luck := 0
 var burst_cd := 0
 var burst_cd_reduce := 0
 var burst_bonus := 0
@@ -211,7 +213,11 @@ func item_at(x: int, y: int) -> Dictionary:
 
 
 func player_attack_damage() -> int:
-	return player.damage + damage_bonus
+	return might
+
+
+func count(kind: String) -> int:
+	return int(inventory.get(kind, 0))
 
 
 func is_explored(x: int, y: int) -> bool:
@@ -283,18 +289,34 @@ func use_burst() -> bool:
 func drink_potion() -> bool:
 	if game_over:
 		return false
-	if potions <= 0:
+	var healed := mini(POTION_HEAL + potion_bonus, player.max_hp - player.hp)
+	if count("potion") <= 0:
 		add_log("You have no potions left.")
 		return false
 	if player.hp >= player.max_hp:
 		add_log("You are already at full health.")
 		return false
-	var healed := mini(POTION_HEAL + potion_bonus, player.max_hp - player.hp)
+	inventory["potion"] = count("potion") - 1
 	player.hp += healed
-	potions -= 1
 	potions_drunk += 1
 	_fx("heal", {"x": player.x, "y": player.y, "amount": healed, "source": "potion"})
 	add_log("You drink a potion. +%d HP." % healed)
+	_end_turn()
+	return true
+
+
+## Tonics are carried now: drinking one raises max HP and heals to match.
+func drink_tonic() -> bool:
+	if game_over or _boon_pending():
+		return false
+	if count("tonic") <= 0:
+		add_log("You have no tonics left.")
+		return false
+	inventory["tonic"] = count("tonic") - 1
+	player.max_hp += 4
+	player.hp = mini(player.max_hp, player.hp + 4)
+	_fx("heal", {"x": player.x, "y": player.y, "amount": 4, "source": "tonic"})
+	add_log("You drink a tonic. Max HP +4 (now %d)." % player.max_hp)
 	_end_turn()
 	return true
 
@@ -386,7 +408,7 @@ func choose_boon(i: int) -> bool:
 	pending_boons.remove_at(i)
 	match key:
 		"atk":
-			damage_bonus += 2
+			might += 2
 		"vit":
 			player.max_hp += 8
 			player.hp = mini(player.max_hp, player.hp + 8)
@@ -396,6 +418,8 @@ func choose_boon(i: int) -> bool:
 			potion_bonus += 5
 		"ember":
 			burst_cd_reduce = mini(burst_cd_reduce + 2, 6)
+		"luck":
+			luck += 1
 	# pick-one-of-three: the offers you didn't take are spent with yours
 	pending_boons.clear()
 	add_log("Boon taken: %s" % BOON_TEXT[key])
@@ -422,7 +446,7 @@ func _attack_entity(foe: EntityScript, bonus: int = 0) -> void:
 		_gain_xp(int(XP_BY_KIND.get(foe.kind, 3)) + (floor_num if foe.kind == "boss" else 0))
 		if relics.has("vampfang") and not game_over:
 			player.hp = mini(player.max_hp, player.hp + 1)
-		if rng.randf() < DROP_CHANCE:
+		if rng.randf() < mini(DROP_CHANCE + luck * 0.05, 0.6):
 			items_on_floor.append({"kind": "potion", "x": foe.x, "y": foe.y})
 			add_log("It drops a potion.")
 
@@ -503,21 +527,21 @@ func _check_vent() -> void:
 func _open_chest() -> void:
 	_fx("chest_open", {"x": player.x, "y": player.y})
 	var roll := rng.randf()
+	var relic_cut := 0.85 + mini(luck * 0.03, 0.10)
 	if roll < 0.30:
-		potions += 1
-		add_log("The chest holds a potion. (%d carried)" % potions)
+		inventory["potion"] = count("potion") + 1
+		add_log("The chest holds a potion. (%d carried)" % count("potion"))
 	elif roll < 0.45:
-		player.max_hp += 4
-		player.hp = mini(player.max_hp, player.hp + 4)
-		add_log("A tonic inside the chest! Max HP +4.")
+		inventory["tonic"] = count("tonic") + 1
+		add_log("A tonic inside the chest! Pocketed.")
 	elif roll < 0.60:
 		charms += 1
 		add_log("An armor charm inside the chest. (%d)" % charms)
 	elif roll < 0.75:
 		amulets += 1
-		damage_bonus += 1
-		add_log("An ember amulet inside the chest. Damage +1.")
-	elif roll < 0.85:
+		might += 1
+		add_log("An ember amulet inside the chest. Might +1.")
+	elif roll < relic_cut:
 		_variants_relic()
 	else:
 		add_log("The chest is empty. Of course it is.")
@@ -529,7 +553,7 @@ func _variants_relic() -> void:
 		if not relics.has(r):
 			options.append(r)
 	if options.is_empty():
-		potions += 1
+		inventory["potion"] = count("potion") + 1
 		add_log("A relic, but you already carry them all. It becomes a potion.")
 		return
 	var pick: String = options[rng.randi_range(0, options.size() - 1)]
@@ -594,23 +618,22 @@ func _check_pickups() -> void:
 			items_on_floor.remove_at(i)
 			var kind := str(it["kind"])
 			if kind == "potion":
-				potions += 1
+				inventory["potion"] = count("potion") + 1
 				_fx("pickup", {"x": player.x, "y": player.y, "kind": kind})
-				add_log("You pick up a potion. (%d carried)" % potions)
+				add_log("You pocket a potion. (%d carried)" % count("potion"))
 			elif kind == "amulet":
 				amulets += 1
-				damage_bonus += 1
+				might += 1
 				_fx("pickup", {"x": player.x, "y": player.y, "kind": kind})
-				add_log("You don an ember amulet. Damage +1 (now %d)." % player_attack_damage())
+				add_log("You don an ember amulet. Might +1 (now %d)." % might)
 			elif kind == "charm":
 				charms += 1
 				_fx("pickup", {"x": player.x, "y": player.y, "kind": kind})
 				add_log("You clasp an armor charm. Hits hurt %d less." % charms)
 			elif kind == "tonic":
-				player.max_hp += 4
-				player.hp = mini(player.max_hp, player.hp + 4)
-				_fx("heal", {"x": player.x, "y": player.y, "amount": 4, "source": "tonic"})
-				add_log("You drink a tonic. Max HP +4 (now %d)." % player.max_hp)
+				inventory["tonic"] = count("tonic") + 1
+				_fx("pickup", {"x": player.x, "y": player.y, "kind": kind})
+				add_log("You pocket a tonic. (%d carried)" % count("tonic"))
 			elif kind == "chest":
 				_open_chest()
 
@@ -660,8 +683,9 @@ func add_log(s: String) -> void:
 func state_hash() -> String:
 	var parts: Array[String] = []
 	parts.append("f%d t%d seed%d" % [floor_num, turn, seed_value])
-	parts.append("p:%d,%d,%d/%d,pot%d,amu%d,dmg%d,cha%d,bcd%d" % [
-		player.x, player.y, player.hp, player.max_hp, potions, amulets, damage_bonus, charms, burst_cd])
+	parts.append("p:%d,%d,%d/%d,pot%d,ton%d,amu%d,mgt%d,cha%d,lck%d,bcd%d" % [
+		player.x, player.y, player.hp, player.max_hp, count("potion"), count("tonic"),
+		amulets, might, charms, luck, burst_cd])
 	parts.append("prog:lvl%d,xp%d,rel%d,potb%d,burb%d,up%d" % [
 		level, xp, relics.size(), potion_bonus, burst_bonus, 1 if on_up_stairs else 0])
 	var sorted_enemies := enemies.duplicate()

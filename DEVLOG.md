@@ -325,6 +325,49 @@ ward status line. Animated sprite sheets, generated per-biome tilesets, synthesi
 audio and the tutorial (that potion death is a spec bug: the game must teach on first
 damage) are the next passes.
 
+## 2026-12-23 — Day 6: the two-hour sprint ("do like 2 hours of work then let me play")
+
+> "i played to level 10, the game is still boring, no animated sprited, no advancement
+> really, no stat system, no items, no inventory system, no character sheet, nothing
+> literally... DO A TON OF WORK ON THE PROJECT THEN LET ME PLAY IT"
+
+Fair. This session closed every line of that list except co-op and a shop:
+
+- **Inventory + character sheet (C)**: tonics and potions are now *carried*, not
+  auto-consumed; `T` drinks tonics; the sheet shows level, xp, hp, Might/Defense/Luck,
+  carried counts, relics, kills, seed. HUD carries the stat line; `H` is a controls panel.
+- **Real stats**: Might drives damage (amulets and the atk boon feed it), Luck drives
+  drop rates and chest relic odds, Defense is charms. Boon pool grew to six.
+- **Animated sprites**: seven characters got four-frame FLUX sprite sheets (idle /
+  walk A / walk B / special pose), sliced by a shared bounding box so frames stay
+  pixel-aligned; the renderer switches to walk frames while an entity moves and blinks
+  idle/special at rest. Boss sheet included.
+- **Generated tilesets**: six biomes, each a floor/wall texture pair, drawn per tile
+  with hash-picked 64px sub-regions (the mix-and-match ask), walls shaded darker than
+  floors so rooms read as rooms; biome ambience loops switch per floor.
+- **Synthesized audio**: "actual sounds, not 8-bit noises" — impacts are low-passed
+  noise crunch over damped thumps, the boss roar is a pitch-dropping harmonic stack
+  with growl modulation, level-up is a swelling pad chord, and each biome gets a
+  crossfaded drone+wind+plucks ambience loop. All built at load from shaped noise and
+  partials; zero asset files; deterministic seeds.
+- **Tutorial toasts**: first hurt teaches potions ("Q drinks a potion, 2 carried"),
+  first vent teaches charms, low HP teaches shrines. Your level-3 death with a full
+  potion belt should not be reproducible now.
+
+Pipeline bugs found the hard way: the sheet slicer opened `raw/<kind>.png` (the v0.2
+*single* sprites still sitting there) instead of `raw/sheet_<kind>.png`, so every
+"animation cycle" was four quarter-slices of one static pose — caught because the
+first-frame contact sheet looked wrong and the in-game walk never changed. And walls
+versus floors rendered at identical brightness, turning whole explored regions into
+one stone blob; walls now shade 0.62×.
+
+Suite: **107/107 green.** Smoke clean. Shots re-reviewed by eye (the harness keeps
+catching what I'd otherwise ship blind).
+
+Still honest about the gaps: bosses are unique in name/stats/scale but not in
+mechanics yet; there is no gold or shop; co-op multiplayer remains unstarted; and the
+1M-run campaign needs a re-launch on v0.5 rules once this settles.
+
 ## 2026-12-22 — Day 4: "too basic atm" — expansion, and a confession
 
 > "you should be iterating and improving on the game, expanding it as well,

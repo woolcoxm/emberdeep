@@ -98,7 +98,7 @@ func _play_one(p_seed: int) -> void:
 			_violations += 1
 			printerr("[shard %d] seed %d turn %d: %s" % [_shard, p_seed, t, err])
 			return
-		var key := "%d,%d,%d,%d,%d" % [g.player.x, g.player.y, g.player.hp, g.potions, g.floor_num]
+		var key := "%d,%d,%d,%d,%d" % [g.player.x, g.player.y, g.player.hp, g.count("potion"), g.floor_num]
 		if key == last_key:
 			same_count += 1
 		else:
@@ -125,7 +125,7 @@ func _bot_turn(g) -> void:
 	if not g.pending_boons.is_empty():
 		g.choose_boon(0)
 		return
-	if g.player.hp <= 12 and g.potions > 0:
+	if g.player.hp <= 12 and g.count("potion") > 0:
 		if g.drink_potion():
 			return
 	if g.on_stairs:

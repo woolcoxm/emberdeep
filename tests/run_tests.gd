@@ -296,9 +296,9 @@ func test_items() -> void:
 
 	# potion pickup by walking over it
 	g.items_on_floor.append({"kind": "potion", "x": 3, "y": 5})
-	var pot_before: int = g.potions
+	var pot_before: int = g.count("potion")
 	g.try_move(1, 0)
-	_check(g.potions == pot_before + 1, "walking over a potion picks it up")
+	_check(g.count("potion") == pot_before + 1, "walking over a potion picks it up")
 	_check(g.items_on_floor.is_empty(), "picked-up item removed from floor")
 
 	# amulet pickup: permanent damage bonus
@@ -310,7 +310,7 @@ func test_items() -> void:
 
 	# drinking: heal capped at max hp
 	g.player.hp = 5
-	g.potions = 2
+	g.inventory["potion"] = 2
 	var t: int = g.turn
 	g.drink_potion()
 	var expected_heal := 5 + mini(RogueGame.POTION_HEAL, g.player.max_hp - 5)
@@ -324,7 +324,7 @@ func test_items() -> void:
 	var t2: int = g.turn
 	_check(not g.drink_potion(), "drinking with no potions returns false")
 	_check(g.turn == t2, "failed drink consumes no turn")
-	g.potions = 1
+	g.inventory["potion"] = 1
 	_check(not g.drink_potion() and g.turn == t2, "drinking at full hp consumes no turn")
 
 
@@ -396,7 +396,7 @@ func test_fx_and_counters() -> void:
 	_check("kill" in types, "kill event emitted")
 	_check(g.kills == 1, "kill counter incremented")
 	g.player.hp = 10
-	g.potions = 1
+	g.inventory["potion"] = 1
 	g.drink_potion()
 	_check(g.potions_drunk == 1, "potion counter incremented")
 
@@ -448,8 +448,10 @@ func test_charm_tonic() -> void:
 	g.items_on_floor.append({"kind": "tonic", "x": 4, "y": 5})
 	var mh: int = g.player.max_hp
 	g.try_move(1, 0)
+	_check(g.count("tonic") == 1, "tonic carried, not auto-drunk")
+	_check(g.player.max_hp == mh, "tonic does not apply on pickup")
+	_check(g.drink_tonic(), "tonic drinkable from inventory")
 	_check(g.player.max_hp == mh + 4, "tonic raises max hp by 4")
-	_check(g.player.hp == mh + 4, "tonic also heals to match")
 
 
 func test_vent() -> void:
@@ -573,7 +575,7 @@ func test_xp_and_boons() -> void:
 	_check(g.pending_boons.is_empty(), "boon consumed")
 	match key:
 		"atk":
-			_check(g.damage_bonus == 2, "atk boon +2 damage")
+			_check(g.might == 7, "atk boon +2 might")
 		"vit":
 			_check(g.player.max_hp == 38, "vit boon +8 max hp")
 		"guard":
@@ -582,6 +584,8 @@ func test_xp_and_boons() -> void:
 			_check(g.potion_bonus == 5, "alchemist boon +5 potency")
 		"ember":
 			_check(g.burst_cd_reduce == 2, "ember boon -2 cooldown")
+		"luck":
+			_check(g.luck == 1, "luck boon +1 luck")
 
 
 func test_stairs_and_win() -> void:
@@ -779,7 +783,8 @@ func _invariant_error(g) -> String:
 	for it in g.items_on_floor:
 		if not g.is_walkable(int(it["x"]), int(it["y"])):
 			return "item on non-walkable tile"
-	if g.potions < 0 or g.amulets < 0 or g.damage_bonus < 0:
+	if g.count("potion") < 0 or g.count("tonic") < 0 or g.amulets < 0 or g.might < 0 \
+		or g.charms < 0 or g.luck < 0:
 		return "negative counter"
 	if g.turn < 0:
 		return "negative turn count"
@@ -883,7 +888,7 @@ func test_autoplay_rusher(n: int) -> void:
 				errored = true
 				break
 			# stall detection on player-relevant state (turn excluded)
-			var key := "%d,%d,%d,%d,%d" % [g.player.x, g.player.y, g.player.hp, g.potions, g.floor_num]
+			var key := "%d,%d,%d,%d,%d" % [g.player.x, g.player.y, g.player.hp, g.count("potion"), g.floor_num]
 			if key == last_key:
 				same_count += 1
 			else:
@@ -919,7 +924,7 @@ func _bot_turn(g) -> void:
 		g.choose_boon(0)
 		return
 	# heal when hurt
-	if g.player.hp <= 12 and g.potions > 0:
+	if g.player.hp <= 12 and g.count("potion") > 0:
 		if g.drink_potion():
 			return
 	# take stairs when standing on them

@@ -12,6 +12,7 @@ extends Node2D
 const TILE := 32
 const RogueGameScript := preload("res://src/core/rogue_game.gd")
 const DungeonGenScript := preload("res://src/core/dungeon_gen.gd")
+const AudioSynthScript := preload("res://src/audio_synth.gd")
 
 const CARDINALS: Array[Vector2i] = [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]
 const SHOT_MOVES: Array[Vector2i] = [
@@ -37,6 +38,8 @@ const COL_POTION := Color8(255, 93, 143)
 const COL_AMULET := Color8(255, 225, 74)
 const COL_HP_OK := Color8(122, 226, 130)
 const COL_HP_LOW := Color8(255, 93, 93)
+const BIOME_NAMES := ["Ember Depths", "Bone Crypt", "Fungal Grotto", "Ashen Bastion", "Void Reach", "Molten Vault"]
+
 const COL_ENEMY := {
 	"rat": Color8(176, 133, 104),
 	"acolyte": Color8(255, 107, 74),
@@ -68,6 +71,20 @@ var _shot_dir := ""
 var _shot_seed := 42
 var _shot_frame := 0
 
+# presentation systems
+var _biome_tex: Array = []      # per biome: {"floor": Texture2D, "wall": Texture2D}
+var _frames := {}               # kind -> Array[Texture2D] animation cycle
+var _prev_pos := {}             # entity id -> last Vector2i (walk animation)
+var _last_move_ms := {}         # entity id -> msec of last move
+var _show_sheet := false
+var _show_controls := false
+var _toast := ""
+var _toast_until := 0
+var _tutorial_seen := {}
+var _sfx := {}
+var _ambience: AudioStreamPlayer = null
+var _ambience_biome := -1
+
 
 func _ready() -> void:
 	_font = ThemeDB.fallback_font
@@ -79,6 +96,9 @@ func _ready() -> void:
 			_tex[kind] = null
 			push_warning("Emberdeep: missing sprite " + path + " — using rect fallback")
 	_build_light_mask()
+	_load_biome_textures()
+	_load_frames()
+	_build_audio()
 
 	var s := -1
 	var all_args: Array = OS.get_cmdline_args() + OS.get_cmdline_user_args()
@@ -99,13 +119,90 @@ func _ready() -> void:
 
 func _new_game(p_seed: int) -> void:
 	game = RogueGameScript.new(p_seed)
-	game.add_log("WASD/arrows move (bump to attack) · Q potion · E burst · Enter stairs · 1/2/3 boons · . wait · R new run")
+	game.add_log("WASD/arrows move (bump to attack) · Q potion · T tonic · E burst · Enter stairs · 1/2/3 boons · C sheet · H controls · . wait · R new run")
+	_set_ambience(game.biome)
 	_floats.clear()
 	_corpses.clear()
 	_flashes.clear()
 	_player_flash_until = 0
 	_shake = 0.0
 	queue_redraw()
+
+
+func _load_biome_textures() -> void:
+	for bi in range(RogueGameScript.BIOME_COUNT):
+		var entry := {}
+		var fpath := "res://assets/sprites/tiles_b%d_floor.png" % bi
+		var wpath := "res://assets/sprites/tiles_b%d_wall.png" % bi
+		if ResourceLoader.exists(fpath):
+			entry["floor"] = load(fpath)
+		if ResourceLoader.exists(wpath):
+			entry["wall"] = load(wpath)
+		_biome_tex.append(entry)
+
+
+func _load_frames() -> void:
+	for kind: String in SPRITE_SIZE.keys():
+		var fr: Array[Texture2D] = []
+		for fi in range(4):
+			var fp := "res://assets/sprites/%s_f%d.png" % [kind, fi]
+			if ResourceLoader.exists(fp):
+				fr.append(load(fp))
+		if fr.size() > 0:
+			_frames[kind] = fr
+
+
+func _build_audio() -> void:
+	for sname in ["impact", "hurt", "glug", "chime", "chest", "whoosh",
+			"stone", "fanfare", "roar", "death", "step", "hiss"]:
+		var p := AudioStreamPlayer.new()
+		p.stream = AudioSynthScript.build(sname)
+		add_child(p)
+		_sfx[sname] = p
+	_ambience = AudioStreamPlayer.new()
+	add_child(_ambience)
+
+
+func _play_sfx(name: String) -> void:
+	if _sfx.has(name):
+		(_sfx[name] as AudioStreamPlayer).play()
+
+
+func _toast_once(key: String, text: String, now: int) -> void:
+	if _tutorial_seen.has(key):
+		return
+	_tutorial_seen[key] = true
+	_toast = text
+	_toast_until = now + 6500
+
+
+func _set_ambience(biome: int) -> void:
+	if _ambience == null or biome == _ambience_biome:
+		return
+	_ambience_biome = biome
+	_ambience.stream = AudioSynthScript.ambience(biome)
+	_ambience.play()
+
+
+## Remember positions so entities can switch to walk frames when they move.
+func _track_positions(now: int) -> void:
+	if game == null:
+		return
+	var pid: int = game.player.id
+	var ppos := Vector2i(game.player.x, game.player.y)
+	if _prev_pos.has(pid):
+		var old: Vector2i = _prev_pos[pid]
+		if old != ppos:
+			_last_move_ms[pid] = now
+	_prev_pos[pid] = ppos
+	for e in game.enemies:
+		var eid: int = e.id
+		var epos := Vector2i(e.x, e.y)
+		if _prev_pos.has(eid):
+			var eold: Vector2i = _prev_pos[eid]
+			if eold != epos:
+				_last_move_ms[eid] = now
+		_prev_pos[eid] = epos
 
 
 func _build_light_mask() -> void:
@@ -145,6 +242,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			acted = game.try_move(1, 0)
 		KEY_Q:
 			acted = game.drink_potion()
+		KEY_T:
+			acted = game.drink_tonic()
 		KEY_PERIOD:
 			acted = game.wait_turn()
 		KEY_E:
@@ -160,6 +259,13 @@ func _unhandled_input(event: InputEvent) -> void:
 			acted = game.choose_boon(1)
 		KEY_3:
 			acted = game.choose_boon(2)
+		KEY_C:
+			_show_sheet = not _show_sheet
+			_show_controls = false
+			acted = true
+		KEY_H:
+			_show_controls = not _show_controls
+			acted = true
 		KEY_R:
 			_new_game(randi())
 			return
@@ -168,6 +274,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		_:
 			acted = false
 	if acted:
+		if is_move:
+			_play_sfx("step")
 		queue_redraw()
 
 
@@ -175,6 +283,7 @@ func _process(delta: float) -> void:
 	if _shot_mode:
 		_shot_tick()
 	var now := Time.get_ticks_msec()
+	_track_positions(now)
 	if game != null:
 		for ev in game.fx_queue:
 			_handle_fx(ev, now)
@@ -204,22 +313,43 @@ func _handle_fx(ev: Dictionary, now: int) -> void:
 	match ev["type"]:
 		"hit":
 			_flashes[int(ev["id"])] = now + 160
+			_play_sfx("impact")
 			_add_float(Vector2(int(ev["x"]), int(ev["y"])), "-%d" % int(ev["amount"]), Color8(255, 170, 90), now)
 		"kill":
 			_corpses.append({"kind": ev["kind"], "x": int(ev["x"]), "y": int(ev["y"]), "born": now})
+			if str(ev["kind"]) == "boss":
+				_play_sfx("roar")
 		"player_hurt":
 			_shake = 6.0
 			_player_flash_until = now + 200
 			_add_float(Vector2(game.player.x, game.player.y), "-%d" % int(ev["amount"]), COL_HP_LOW, now)
+			if str(ev.get("source", "")) == "vent":
+				_play_sfx("hiss")
+				_toast_once("vent", "Ember vents sear you on step. Armor charms soften them.", now)
+			else:
+				_play_sfx("hurt")
+				_toast_once("hurt", "You're hurt. Q drinks a potion (%d carried)." % game.count("potion"), now)
+			if game.player.hp > 0 and game.player.hp <= 10:
+				_toast_once("lowhp", "Low HP! Q to drink, or hunt a shrine for free healing.", now)
 		"heal":
 			_add_float(Vector2(int(ev["x"]), int(ev["y"])), "+%d" % int(ev["amount"]), COL_HP_OK, now)
+			if str(ev.get("source", "")) in ["potion", "tonic"]:
+				_play_sfx("glug")
+			else:
+				_play_sfx("chime")
 		"pickup":
 			var label := "potion!" if ev["kind"] == "potion" else str(ev["kind"]) + "!"
 			_add_float(Vector2(int(ev["x"]), int(ev["y"])), label, COL_AMULET, now)
 		"burst":
 			_rings.append({"pos": Vector2(int(ev["x"]) * TILE + TILE * 0.5, int(ev["y"]) * TILE + TILE * 0.5), "born": now})
+			_play_sfx("whoosh")
+		"levelup":
+			_play_sfx("fanfare")
+		"floor_change":
+			_play_sfx("stone")
+			_set_ambience(game.biome)
 		_:
-			pass  # floor_change / game_over / win: the message log and overlays cover them
+			pass  # game_over / win: the message log and overlays cover them
 
 
 func _add_float(tile_pos: Vector2i, text: String, color: Color, now: int) -> void:
@@ -263,27 +393,39 @@ func _draw() -> void:
 				continue
 			var t: int = game.tile_at(x, y)
 			var j := _tile_jitter(x, y)
-			var col: Color = COL_WALL
-			if t == DungeonGenScript.TILE_FLOOR or t == DungeonGenScript.TILE_STAIRS \
-				or t == DungeonGenScript.TILE_SHRINE or t == DungeonGenScript.TILE_STAIRS_UP:
-				col = COL_FLOOR * (0.9 + 0.2 * j)
-				if j > 0.72:
-					col = col * 0.85
-			else:
-				col = COL_WALL * (0.82 + 0.36 * j)
-			if not game.is_tile_visible(x, y):
-				col = col * 0.55
 			var px := Vector2(x * TILE, y * TILE) - _cam
-			draw_rect(Rect2(px, Vector2(TILE, TILE)), col, true)
-			# wall face: light the bottom edge when a walkable tile is below
-			if t == DungeonGenScript.TILE_WALL and game.is_walkable(x, y + 1):
-				draw_rect(Rect2(px + Vector2(0, TILE - TILE * 0.25), Vector2(TILE, TILE * 0.25)), col * 1.6, true)
-				draw_rect(Rect2(px + Vector2(0, TILE - TILE * 0.09), Vector2(TILE, TILE * 0.09)), col * 0.55, true)
-			# floor speckle
-			if t != DungeonGenScript.TILE_WALL and j > 0.72 and game.is_tile_visible(x, y):
+			var vis: bool = game.is_tile_visible(x, y)
+			var dimf := 1.0 if vis else 0.5
+			var bentry: Dictionary = {}
+			if game.biome >= 0 and game.biome < _biome_tex.size():
+				bentry = _biome_tex[game.biome]
+			var texkind := "wall" if t == DungeonGenScript.TILE_WALL else "floor"
+			if bentry.has(texkind):
+				# hash-mixed variants: pick a 64px sub-region per tile
+				var h1 := int(_tile_jitter(x, y) * 65536.0)
+				var h2 := int(_tile_jitter(y + 7, x + 13) * 65536.0)
+				var vx := h1 % 4
+				var vy := h2 % 4
+				# walls read darker than floors so rooms stay legible
+				var shade := 1.0 if texkind == "floor" else 0.62
+				draw_texture_rect_region(
+					bentry[texkind], Rect2(px, Vector2(TILE, TILE)),
+					Rect2(vx * 64.0, vy * 64.0, 64.0, 64.0), Color(dimf * shade, dimf * shade, dimf * shade))
+			else:
+				var col: Color = COL_WALL
+				if t == DungeonGenScript.TILE_FLOOR or t == DungeonGenScript.TILE_STAIRS \
+					or t == DungeonGenScript.TILE_SHRINE or t == DungeonGenScript.TILE_STAIRS_UP:
+					col = COL_FLOOR * (0.9 + 0.2 * j)
+				else:
+					col = COL_WALL * (0.82 + 0.36 * j)
+				draw_rect(Rect2(px, Vector2(TILE, TILE)), col * dimf, true)
+				if t == DungeonGenScript.TILE_WALL and game.is_walkable(x, y + 1):
+					draw_rect(Rect2(px + Vector2(0, TILE - TILE * 0.25), Vector2(TILE, TILE * 0.25)), col * 1.6 * dimf, true)
+			# floor speckle (fallback path only)
+			if not bentry.has(texkind) and t != DungeonGenScript.TILE_WALL and j > 0.72 and vis:
 				var sx := px.x + fmod(j * 977.0, 16.0)
 				var sy := px.y + fmod(j * 613.0, 16.0)
-				draw_rect(Rect2(Vector2(sx, sy), Vector2(2.0, 2.0)), col * 0.7, true)
+				draw_rect(Rect2(Vector2(sx, sy), Vector2(2.0, 2.0)), COL_FLOOR * 0.7 * dimf, true)
 			# up-stairs: teal ascending glyph
 			if t == DungeonGenScript.TILE_STAIRS_UP and game.is_tile_visible(x, y):
 				var upulse := 0.7 + 0.3 * sin(float(now) / 260.0 + 1.5)
@@ -354,7 +496,7 @@ func _draw() -> void:
 			if _flashes.has(eid) and now < int(_flashes[eid]):
 				emod = Color(2.4, 2.4, 2.4, 1.0)
 			bob = sin(float(now) / 320.0 + float(eid) * 1.7) * 1.4
-		_draw_sprite(kind, ex, ey, emod, bob)
+		_draw_sprite(kind, ex, ey, emod, bob, int(item["id"]))
 		if kind == "player":
 			continue  # player HP lives in the HUD, not a bar over the head
 		var ehp: int = int(item["hp"])
@@ -393,9 +535,19 @@ func _tile_jitter(x: int, y: int) -> float:
 	return float(((x * 73856093) ^ (y * 19349663)) % 100) / 100.0
 
 
-func _draw_sprite(kind: String, tx: int, ty: int, mod: Color, y_off: float = 0.0) -> void:
+func _draw_sprite(kind: String, tx: int, ty: int, mod: Color, y_off: float = 0.0, eid: int = -1) -> void:
 	var size_f: float = SPRITE_SIZE.get(kind, 32.0)
 	var tex = _tex.get(kind, null)
+	# animation cycle: walk frames while moving, idle/special blink at rest
+	var frames: Array = _frames.get(kind, [])
+	if frames.size() > 0:
+		var now_ms := Time.get_ticks_msec()
+		var idx := 0
+		if eid >= 0 and _last_move_ms.has(eid) and now_ms - int(_last_move_ms[eid]) < 350:
+			idx = 1 + (int(now_ms / 120.0) % 2)
+		elif frames.size() > 3:
+			idx = 3 if int(now_ms / 450.0) % 2 == 1 else 0
+		tex = frames[clampi(idx, 0, frames.size() - 1)]
 	var cx := tx * TILE + TILE * 0.5 - _cam.x
 	var bottom := ty * TILE + TILE - TILE * 0.12 - _cam.y + y_off
 	if tex != null:
@@ -434,7 +586,7 @@ func _draw_hud(vp: Vector2, now: int) -> void:
 	draw_string(_font, Vector2(146, 25), "%d/%d" % [game.player.hp, game.player.max_hp], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color.WHITE)
 	draw_string(_font, Vector2(344, 22), "Floor %d/%d" % [game.floor_num, RogueGameScript.MAX_FLOOR], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 16, Color.WHITE)
 	draw_string(_font, Vector2(460, 22), "Turn %d" % game.turn, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 16, Color.WHITE)
-	draw_string(_font, Vector2(556, 22), "Potions %d · Amulets %d · Dmg %d" % [game.potions, game.amulets, game.player_attack_damage()], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 15, Color.WHITE)
+	draw_string(_font, Vector2(556, 22), "Pot %d · Ton %d · Might %d · Def %d · Luck %d" % [game.count("potion"), game.count("tonic"), game.might, game.charms, game.luck], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 14, Color.WHITE)
 	var burst_label := "Burst ready" if game.burst_cd == 0 else "Burst in %d" % game.burst_cd
 	draw_string(_font, Vector2(806, 22), burst_label, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 14, COL_STAIRS if game.burst_cd == 0 else Color8(150, 140, 160))
 	# level / xp strip and ward status line
@@ -496,6 +648,52 @@ func _draw_hud(vp: Vector2, now: int) -> void:
 		var stats2 := "Kills %d · Potions drunk %d · Amulets %d" % [game.kills, game.potions_drunk, game.amulets]
 		draw_string(_font, Vector2(0, vp.y * 0.585), stats2, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 14, Color8(200, 190, 210))
 		draw_string(_font, Vector2(0, vp.y * 0.63), "Press R for a new run · ESC to quit", HORIZONTAL_ALIGNMENT_CENTER, vp.x, 14, Color8(180, 170, 190))
+
+	# --- tutorial toast ---
+	if _toast != "" and now < _toast_until:
+		draw_rect(Rect2(Vector2(vp.x * 0.5 - 330.0, vp.y - 128.0), Vector2(660.0, 34.0)), Color(0.05, 0.04, 0.08, 0.85), true)
+		draw_string(_font, Vector2(0, vp.y - 118.0), _toast, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 14, Color8(235, 225, 240))
+
+	# --- character sheet (C) ---
+	if _show_sheet:
+		var sp := Rect2(8.0, 70.0, 320.0, 350.0)
+		draw_rect(sp, Color(0.06, 0.05, 0.09, 0.92), true)
+		draw_rect(Rect2(sp.position, Vector2(sp.size.x, 2.0)), COL_STAIRS, true)
+		var sy := 84.0
+		draw_string(_font, Vector2(20, sy), "CHARACTER SHEET", HORIZONTAL_ALIGNMENT_LEFT, -1.0, 16, COL_STAIRS)
+		sy += 26
+		for line in [
+			"%s — floor %d/%d" % [BIOME_NAMES[game.biome % BIOME_NAMES.size()], game.floor_num, RogueGameScript.MAX_FLOOR],
+			"Level %d   XP %d/%d" % [game.level, game.xp, game._xp_need()],
+			"HP %d/%d" % [game.player.hp, game.player.max_hp],
+			"Might %d   Defense %d   Luck %d" % [game.might, game.charms, game.luck],
+			"Carried: %d potions, %d tonics" % [game.count("potion"), game.count("tonic")],
+			"Relics: %s" % (", ".join(game.relics) if not game.relics.is_empty() else "none yet"),
+			"Kills %d   Amulets %d" % [game.kills, game.amulets],
+			"Seed %d" % game.seed_value,
+		]:
+			draw_string(_font, Vector2(20, sy), line, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color8(225, 215, 235))
+			sy += 22
+		draw_string(_font, Vector2(20, sy + 8), "C closes · H controls", HORIZONTAL_ALIGNMENT_LEFT, -1.0, 11, Color8(160, 150, 170))
+
+	# --- controls overlay (H) ---
+	if _show_controls:
+		var cp := Rect2(vp.x * 0.5 - 240.0, vp.y * 0.5 - 160.0, 480.0, 320.0)
+		draw_rect(cp, Color(0.05, 0.04, 0.08, 0.95), true)
+		draw_rect(Rect2(cp.position, Vector2(cp.size.x, 2.0)), COL_STAIRS, true)
+		var cy := vp.y * 0.5 - 140.0
+		draw_string(_font, Vector2(0, cy), "CONTROLS", HORIZONTAL_ALIGNMENT_CENTER, vp.x, 18, COL_STAIRS)
+		cy += 30
+		for line in [
+			"WASD / arrows — move (bump enemies to attack)",
+			"Q potion · T tonic · E ember burst",
+			"Enter — stairs (down descends, up climbs)",
+			"1 / 2 / 3 — choose a boon on level-up",
+			"C character sheet · . wait · R new run · Esc quit",
+			"Kill each floor's boss to break its stair ward.",
+		]:
+			draw_string(_font, Vector2(0, cy), line, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 14, Color8(225, 215, 235))
+			cy += 26
 
 
 # ---------------------------------------------------------------- shot mode
