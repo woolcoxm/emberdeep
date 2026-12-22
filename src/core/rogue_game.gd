@@ -22,8 +22,14 @@ const ENEMY_STATS := {
 	"rat": {"hp": 8, "damage": 2, "display_name": "Cave Rat"},
 	"acolyte": {"hp": 14, "damage": 3, "display_name": "Ember Acolyte"},
 	"wraith": {"hp": 20, "damage": 4, "display_name": "Hollow Wraith"},
+	"hound": {"hp": 10, "damage": 3, "display_name": "Cinder Hound"},
+	"shambler": {"hp": 30, "damage": 5, "display_name": "Slag Shambler"},
+	"leech": {"hp": 12, "damage": 3, "display_name": "Ember Leech"},
 	"guardian": {"hp": 55, "damage": 6, "display_name": "Ashen Guardian"},
 }
+
+const BURST_COOLDOWN := 8
+const VENT_DAMAGE := 2
 
 # --- state ---------------------------------------------------------------
 
@@ -47,7 +53,9 @@ var visible_tiles := PackedInt32Array()
 
 var potions := 2
 var amulets := 0
+var charms := 0
 var damage_bonus := 0
+var burst_cd := 0
 var kills := 0
 var potions_drunk := 0
 
@@ -125,7 +133,8 @@ func tile_at(x: int, y: int) -> int:
 
 func is_walkable(x: int, y: int) -> bool:
 	var t := tile_at(x, y)
-	return t == DungeonGen.TILE_FLOOR or t == DungeonGen.TILE_STAIRS or t == DungeonGen.TILE_SHRINE
+	return t == DungeonGen.TILE_FLOOR or t == DungeonGen.TILE_STAIRS \
+		or t == DungeonGen.TILE_SHRINE or t == DungeonGen.TILE_VENT
 
 
 func enemy_at(x: int, y: int) -> EntityScript:
@@ -177,6 +186,7 @@ func try_move(dx: int, dy: int) -> bool:
 	player.y = ny
 	_check_pickups()
 	_check_shrine()
+	_check_vent()
 	on_stairs = tile_at(nx, ny) == DungeonGen.TILE_STAIRS
 	_end_turn()
 	return true
@@ -185,6 +195,27 @@ func try_move(dx: int, dy: int) -> bool:
 func wait_turn() -> bool:
 	if game_over:
 		return false
+	_end_turn()
+	return true
+
+
+## Ember Burst: a 3x3 nova around the player on a cooldown. Costs a turn.
+func use_burst() -> bool:
+	if game_over:
+		return false
+	if burst_cd > 0:
+		add_log("The ember within you is still gathering. (%d turns)" % burst_cd)
+		return false
+	burst_cd = BURST_COOLDOWN
+	_fx("burst", {"x": player.x, "y": player.y})
+	add_log("Ember bursts outward in a ring of fire!")
+	var hit_any := false
+	for e in enemies.duplicate():
+		if absi(e.x - player.x) <= 1 and absi(e.y - player.y) <= 1:
+			_attack_entity(e)
+			hit_any = true
+	if not hit_any:
+		add_log("...but nothing close enough caught fire.")
 	_end_turn()
 	return true
 
@@ -252,6 +283,7 @@ func _attack_entity(foe: EntityScript) -> void:
 
 func _end_turn() -> void:
 	turn += 1
+	burst_cd = maxi(0, burst_cd - 1)
 	run_enemy_phase()
 	_update_visibility()
 
@@ -267,35 +299,69 @@ func run_enemy_phase() -> void:
 
 
 func _enemy_act(e: EntityScript) -> void:
-	var dx: int = player.x - e.x
-	var dy: int = player.y - e.y
-	if absi(dx) + absi(dy) == 1:
-		# Adjacent: attack instead of moving.
-		player.hp -= e.damage
-		_fx("player_hurt", {"x": player.x, "y": player.y, "amount": e.damage})
-		add_log("The %s hits you for %d." % [e.display_name, e.damage])
-		if player.hp <= 0:
-			player.hp = 0
-			game_over = true
-			won = false
-			_fx("game_over", {})
-			add_log("You have died on floor %d. Press R to try again." % floor_num)
+	if e.is_adjacent_to(player):
+		_attack_player(e)
 		return
-	if absi(dx) + absi(dy) <= AGGRO_RANGE:
+	# Speeds: hounds take two steps; shamblers move on alternate turns only.
+	var moves := 1
+	if e.kind == "hound":
+		moves = 2
+	elif e.kind == "shambler" and (turn + e.id) % 2 != 0:
+		moves = 0
+	var moved := false
+	for i in range(moves):
+		if e.is_adjacent_to(player):
+			_attack_player(e)
+			return
+		var dx: int = player.x - e.x
+		var dy: int = player.y - e.y
+		if absi(dx) + absi(dy) > AGGRO_RANGE:
+			break
 		var step := _step_toward(e, dx, dy)
 		if step.x != 0 or step.y != 0:
 			e.x += step.x
 			e.y += step.y
-	else:
-		# Idle wander, 25% chance per turn.
-		if rng.randf() < 0.25:
-			var dirs: Array[Vector2i] = [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]
-			var d: Vector2i = dirs[rng.randi_range(0, 3)]
-			var nx: int = e.x + d.x
-			var ny: int = e.y + d.y
-			if is_walkable(nx, ny) and enemy_at(nx, ny) == null:
-				e.x = nx
-				e.y = ny
+			moved = true
+	if moves == 0:
+		return  # resting turn (shambler parity): dormant, no wander either
+	if not moved and rng.randf() < 0.25:
+		var dirs: Array[Vector2i] = [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]
+		var d: Vector2i = dirs[rng.randi_range(0, 3)]
+		var nx: int = e.x + d.x
+		var ny: int = e.y + d.y
+		if is_walkable(nx, ny) and enemy_at(nx, ny) == null:
+			e.x = nx
+			e.y = ny
+
+
+func _attack_player(e: EntityScript) -> void:
+	var dmg := maxi(1, e.damage - charms)
+	_hurt_player(dmg, e.kind, "The %s hits you for %d." % [e.display_name, dmg])
+	if e.kind == "leech" and not game_over:
+		var healed := mini(e.damage, e.max_hp - e.hp)
+		if healed > 0:
+			e.hp += healed
+			_fx("heal", {"x": e.x, "y": e.y, "amount": healed, "source": "leech"})
+			add_log("The %s drinks the blood. +%d HP." % [e.display_name, healed])
+
+
+func _check_vent() -> void:
+	if tile_at(player.x, player.y) != DungeonGen.TILE_VENT:
+		return
+	var dmg := maxi(1, VENT_DAMAGE - charms)
+	_hurt_player(dmg, "vent", "An ember vent sears you for %d." % dmg)
+
+
+func _hurt_player(dmg: int, source: String, log_text: String) -> void:
+	player.hp -= dmg
+	_fx("player_hurt", {"x": player.x, "y": player.y, "amount": dmg, "source": source})
+	add_log(log_text)
+	if player.hp <= 0:
+		player.hp = 0
+		game_over = true
+		won = false
+		_fx("game_over", {})
+		add_log("You have died on floor %d. Press R to try again." % floor_num)
 
 
 func _step_toward(e: EntityScript, dx: int, dy: int) -> Vector2i:
@@ -330,15 +396,25 @@ func _check_pickups() -> void:
 		var it: Dictionary = items_on_floor[i]
 		if int(it["x"]) == player.x and int(it["y"]) == player.y:
 			items_on_floor.remove_at(i)
-			if it["kind"] == "potion":
+			var kind := str(it["kind"])
+			if kind == "potion":
 				potions += 1
-				_fx("pickup", {"x": player.x, "y": player.y, "kind": "potion"})
+				_fx("pickup", {"x": player.x, "y": player.y, "kind": kind})
 				add_log("You pick up a potion. (%d carried)" % potions)
-			else:
+			elif kind == "amulet":
 				amulets += 1
 				damage_bonus += 1
-				_fx("pickup", {"x": player.x, "y": player.y, "kind": "amulet"})
+				_fx("pickup", {"x": player.x, "y": player.y, "kind": kind})
 				add_log("You don an ember amulet. Damage +1 (now %d)." % player_attack_damage())
+			elif kind == "charm":
+				charms += 1
+				_fx("pickup", {"x": player.x, "y": player.y, "kind": kind})
+				add_log("You clasp an armor charm. Hits hurt %d less." % charms)
+			elif kind == "tonic":
+				player.max_hp += 4
+				player.hp = mini(player.max_hp, player.hp + 4)
+				_fx("heal", {"x": player.x, "y": player.y, "amount": 4, "source": "tonic"})
+				add_log("You drink a tonic. Max HP +4 (now %d)." % player.max_hp)
 
 
 func _check_shrine() -> void:
@@ -386,8 +462,8 @@ func add_log(s: String) -> void:
 func state_hash() -> String:
 	var parts: Array[String] = []
 	parts.append("f%d t%d seed%d" % [floor_num, turn, seed_value])
-	parts.append("p:%d,%d,%d/%d,pot%d,amu%d,dmg%d" % [
-		player.x, player.y, player.hp, player.max_hp, potions, amulets, damage_bonus])
+	parts.append("p:%d,%d,%d/%d,pot%d,amu%d,dmg%d,cha%d,bcd%d" % [
+		player.x, player.y, player.hp, player.max_hp, potions, amulets, damage_bonus, charms, burst_cd])
 	var sorted_enemies := enemies.duplicate()
 	sorted_enemies.sort_custom(func(a, b): return a.id < b.id)
 	for e in sorted_enemies:

@@ -12,7 +12,9 @@ RAW = "assets/raw"
 OUT = "assets/sprites"
 TARGET = 128
 
-NAMES = ["player", "rat", "acolyte", "wraith", "guardian", "potion", "amulet", "shrine"]
+NAMES = sorted(
+    os.path.splitext(f)[0] for f in os.listdir(RAW) if f.endswith(".png")
+)
 
 
 def is_bg(r: int, g: int, b: int) -> bool:

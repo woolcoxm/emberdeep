@@ -12,6 +12,7 @@ const TILE_WALL := 0
 const TILE_FLOOR := 1
 const TILE_STAIRS := 2
 const TILE_SHRINE := 3
+const TILE_VENT := 4
 
 const MAP_W := 48
 const MAP_H := 32
@@ -105,6 +106,18 @@ static func generate(seed_value: int, floor_num: int) -> Dictionary:
 		if pick < eligible.size():
 			item_spawns.append({"kind": "amulet", "x": eligible[pick].x, "y": eligible[pick].y})
 			pick += 1  # keep picks strictly monotonic so later spawns (shrines) can't collide
+	if rng.randf() < 0.35:
+		while pick < eligible.size() and _occupied_by_spawn(enemy_spawns, eligible[pick]):
+			pick += 1
+		if pick < eligible.size():
+			item_spawns.append({"kind": "charm", "x": eligible[pick].x, "y": eligible[pick].y})
+			pick += 1
+	if rng.randf() < 0.4:
+		while pick < eligible.size() and _occupied_by_spawn(enemy_spawns, eligible[pick]):
+			pick += 1
+		if pick < eligible.size():
+			item_spawns.append({"kind": "tonic", "x": eligible[pick].x, "y": eligible[pick].y})
+			pick += 1
 
 	# Ember shrines: one-shot healing tiles on floors 4+, never near the start.
 	var shrine_spawns: Array[Dictionary] = []
@@ -117,6 +130,19 @@ static func generate(seed_value: int, floor_num: int) -> Dictionary:
 			_set_tile(tiles, sp.x, sp.y, TILE_SHRINE)
 			pick += 1
 
+	var vent_spawns: Array[Dictionary] = []
+	if floor_num >= 3:
+		var vent_count := 2 if floor_num >= 7 else 1
+		for i in range(vent_count):
+			while pick < eligible.size() and _occupied_by_spawn(enemy_spawns, eligible[pick]):
+				pick += 1
+			if pick >= eligible.size():
+				break
+			var vp := eligible[pick]
+			vent_spawns.append({"kind": "vent", "x": vp.x, "y": vp.y})
+			_set_tile(tiles, vp.x, vp.y, TILE_VENT)
+			pick += 1
+
 	return {
 		"tiles": tiles,
 		"rooms": rooms,
@@ -125,6 +151,7 @@ static func generate(seed_value: int, floor_num: int) -> Dictionary:
 		"enemy_spawns": enemy_spawns,
 		"item_spawns": item_spawns,
 		"shrine_spawns": shrine_spawns,
+		"vent_spawns": vent_spawns,
 	}
 
 
@@ -142,22 +169,48 @@ static func _enemy_kinds(rng: RandomNumberGenerator, floor_num: int, count: int)
 		kinds.append("guardian")
 		adds = count - 1
 	for i in range(adds):
-		var roll := rng.randf()
-		if floor_num >= 5:
-			if roll < 0.4:
-				kinds.append("rat")
-			elif roll < 0.8:
-				kinds.append("acolyte")
-			else:
-				kinds.append("wraith")
-		elif floor_num >= 2:
-			if roll < 0.6:
-				kinds.append("rat")
-			else:
-				kinds.append("acolyte")
-		else:
-			kinds.append("rat")
+		kinds.append(_pick_kind(rng, floor_num))
 	return kinds
+
+
+static func _pick_kind(rng: RandomNumberGenerator, floor_num: int) -> String:
+	var roll := rng.randf()
+	if floor_num >= 7:
+		if roll < 0.2:
+			return "rat"
+		elif roll < 0.4:
+			return "acolyte"
+		elif roll < 0.6:
+			return "hound"
+		elif roll < 0.75:
+			return "leech"
+		elif roll < 0.9:
+			return "shambler"
+		else:
+			return "wraith"
+	if floor_num >= 5:
+		if roll < 0.25:
+			return "rat"
+		elif roll < 0.5:
+			return "acolyte"
+		elif roll < 0.7:
+			return "hound"
+		elif roll < 0.85:
+			return "leech"
+		else:
+			return "shambler"
+	if floor_num >= 3:
+		if roll < 0.35:
+			return "rat"
+		elif roll < 0.65:
+			return "acolyte"
+		elif roll < 0.85:
+			return "leech"
+		else:
+			return "hound"
+	if floor_num >= 2:
+		return "rat" if roll < 0.6 else "acolyte"
+	return "rat"
 
 
 static func _room_center(room: Rect2i) -> Vector2i:

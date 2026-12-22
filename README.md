@@ -42,8 +42,9 @@ EMBERDEEP_SEED=42 godot --path .    # same, via env var
 
 | Key | Action |
 |---|---|
-| WASD / arrows | move (bump into an enemy to attack it) |
-| `Q` | drink a potion (+12 HP) |
+| WASD / arrows | move (bump into an enemy to attack it; hold to walk) |
+| `Q` | drink a potion (+15 HP) |
+| `E` | Ember Burst — 3×3 fire nova, 8-turn cooldown |
 | `.` | wait a turn |
 | `Enter` | descend the stairs |
 | `R` | new run (random seed) |
@@ -57,8 +58,9 @@ godot --headless --path . -s res://tests/run_tests.gd
 
 Exits non-zero on any failure. CI-able by construction.
 
-**Status: 77/77 checks green** (last full run: rusher bot wins ~13%, suicide bot dies
-50/50, zero invariant violations across ~260 simulated games).
+**Status: 102/102 checks green** (last full run: rusher bot ~10% reactive / ~40%
+committed-path, suicide bot dies 50/50, zero invariant violations across ~260
+simulated games; a 1,000,000-run shard-parallel campaign runs the same checks).
 
 Visuals are QA'd the same way as rules: launch with `-- --shots=DIR` and the game plays
 a scripted deterministic sequence, saving PNG frames of every important state. The agent

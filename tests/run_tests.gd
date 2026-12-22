@@ -44,6 +44,11 @@ func _init() -> void:
 	test_shrine_generation()
 	test_shrine_rules()
 	test_fx_and_counters()
+	test_new_enemy_ai()
+	test_charm_tonic()
+	test_vent()
+	test_burst()
+	test_vents_generation()
 	test_stairs_and_win()
 	test_enemy_ai()
 	test_determinism()
@@ -167,7 +172,7 @@ func test_connectivity(n: int) -> void:
 			if not seen.has(DungeonGen._room_center(room)):
 				bad += 1
 				break
-		for list_key in ["enemy_spawns", "item_spawns", "shrine_spawns"]:
+		for list_key in ["enemy_spawns", "item_spawns", "shrine_spawns", "vent_spawns"]:
 			for sp in res[list_key]:
 				if not seen.has(Vector2i(int(sp["x"]), int(sp["y"]))):
 					bad += 1
@@ -365,6 +370,128 @@ func test_fx_and_counters() -> void:
 	g.potions = 1
 	g.drink_potion()
 	_check(g.potions_drunk == 1, "potion counter incremented")
+
+
+func test_new_enemy_ai() -> void:
+	_test_name = "new_enemy_ai"
+	# hound: two steps of movement in one aggro phase
+	var g = _corridor_game(21)
+	var hound = _make_enemy(g, "hound", 5, 5)  # manhattan distance 3
+	g.run_enemy_phase()
+	_check(hound.x == 3 and hound.y == 5, "hound closes two tiles in one aggro phase")
+	_check(g.player.hp == 30, "hound at distance 1 does not attack in the same phase")
+	# shambler: moves only on active parity turns
+	var g2 = _corridor_game(22)
+	var sh = _make_enemy(g2, "shambler", 5, 5)
+	var par_a: bool = (g2.turn + sh.id) % 2 == 0
+	g2.run_enemy_phase()
+	_check((sh.x == 4) == par_a, "shambler moves exactly on active parity turns")
+	g2.turn += 1
+	sh.x = 5
+	var par_b: bool = (g2.turn + sh.id) % 2 == 0
+	g2.run_enemy_phase()
+	_check((sh.x == 4) == par_b, "shambler parity flips with the turn counter")
+	# leech: lifesteals what it deals
+	var g3 = _corridor_game(23)
+	var leech = _make_enemy(g3, "leech", 3, 5)
+	leech.hp = 5
+	g3.run_enemy_phase()
+	_check(g3.player.hp == 30 - 3, "leech hits for its damage")
+	_check(leech.hp == 8, "leech lifesteals what it deals")
+	# charms reduce incoming damage, floor of 1
+	var g4 = _corridor_game(24)
+	_make_enemy(g4, "acolyte", 3, 5)  # damage 3
+	g4.charms = 1
+	g4.run_enemy_phase()
+	_check(g4.player.hp == 28, "charm reduces incoming damage by 1 (3 -> 2)")
+	g4.player.hp = 30
+	g4.charms = 5
+	g4.run_enemy_phase()
+	_check(g4.player.hp == 29, "damage never reduced below 1")
+
+
+func test_charm_tonic() -> void:
+	_test_name = "charm_tonic"
+	var g = _corridor_game(25)
+	g.items_on_floor.append({"kind": "charm", "x": 3, "y": 5})
+	g.try_move(1, 0)
+	_check(g.charms == 1, "charm picked up")
+	g.items_on_floor.append({"kind": "tonic", "x": 4, "y": 5})
+	var mh: int = g.player.max_hp
+	g.try_move(1, 0)
+	_check(g.player.max_hp == mh + 4, "tonic raises max hp by 4")
+	_check(g.player.hp == mh + 4, "tonic also heals to match")
+
+
+func test_vent() -> void:
+	_test_name = "vent"
+	var g = _corridor_game(26)
+	g.tiles[5 * DungeonGen.MAP_W + 3] = DungeonGen.TILE_VENT
+	g.try_move(1, 0)
+	_check(g.player.hp == 30 - RogueGame.VENT_DAMAGE, "vent sears on step")
+	_check(g.tile_at(3, 5) == DungeonGen.TILE_VENT, "vent is persistent (not consumed)")
+	g.try_move(-1, 0)
+	g.try_move(1, 0)
+	_check(g.player.hp == 30 - 2 * RogueGame.VENT_DAMAGE, "vent hurts again on re-entry")
+	var g2 = _corridor_game(27)
+	g2.tiles[5 * DungeonGen.MAP_W + 3] = DungeonGen.TILE_VENT
+	g2.charms = 1
+	g2.try_move(1, 0)
+	_check(g2.player.hp == 30 - maxi(1, RogueGame.VENT_DAMAGE - 1), "charm reduces vent damage")
+	var g3 = _corridor_game(28)
+	g3.tiles[5 * DungeonGen.MAP_W + 3] = DungeonGen.TILE_VENT
+	g3.player.hp = 1
+	g3.try_move(1, 0)
+	_check(g3.game_over and not g3.won, "vent can be lethal")
+
+
+func test_burst() -> void:
+	_test_name = "burst"
+	var g = _corridor_game(29)
+	var near1 = _make_enemy(g, "rat", 3, 5)
+	var near2 = _make_enemy(g, "rat", 2, 4)  # diagonal neighbour
+	var far = _make_enemy(g, "rat", 6, 5)
+	near1.hp = 4
+	near2.hp = 4
+	g.fx_queue.clear()
+	_check(g.use_burst(), "burst fires when ready")
+	_check(not near1.alive and not near2.alive, "burst kills both adjacent enemies")
+	_check(far.alive and far.hp == 8, "burst leaves the distant enemy untouched")
+	var types: Array = g.fx_queue.map(func(e): return e["type"])
+	_check("burst" in types, "burst event emitted for the fx layer")
+	var t_refuse: int = g.turn
+	_check(not g.use_burst(), "burst on cooldown refuses")
+	_check(g.turn == t_refuse, "refused burst consumes no turn")
+	for i in range(RogueGame.BURST_COOLDOWN):
+		g.wait_turn()
+	_check(g.use_burst(), "burst ready again after the cooldown")
+
+
+func test_vents_generation() -> void:
+	_test_name = "vents_generation"
+	var bad := 0
+	var missing := 0
+	for s in range(60):
+		for f in [2, 3, 7]:
+			var res := DungeonGen.generate(s * 17 + 3, f)
+			var vents = res["vent_spawns"]
+			if f < 3:
+				if vents.size() != 0:
+					bad += 1
+			else:
+				if vents.size() != (2 if f >= 7 else 1):
+					missing += 1
+					continue
+				for v in vents:
+					var p := Vector2i(int(v["x"]), int(v["y"]))
+					var t: int = res["tiles"][p.y * DungeonGen.MAP_W + p.x]
+					if t != DungeonGen.TILE_VENT:
+						bad += 1
+					var start: Vector2i = res["start"]
+					if absi(p.x - start.x) + absi(p.y - start.y) < DungeonGen.MIN_SPAWN_DISTANCE:
+						bad += 1
+	_check(bad == 0, "vent placement valid: tile type and min distance")
+	_check(missing == 0, "vent count matches floor band (1 on 3-6, 2 on 7+)")
 
 
 func test_stairs_and_win() -> void:
@@ -802,7 +929,7 @@ func _bfs_reachable(tiles: PackedInt32Array, w: int, h: int, start: Vector2i) ->
 			if q.x < 0 or q.y < 0 or q.x >= w or q.y >= h:
 				continue
 			var t: int = tiles[q.y * w + q.x]
-			if (t == DungeonGen.TILE_FLOOR or t == DungeonGen.TILE_STAIRS or t == DungeonGen.TILE_SHRINE) and not seen.has(q):
+			if (t == DungeonGen.TILE_FLOOR or t == DungeonGen.TILE_STAIRS or t == DungeonGen.TILE_SHRINE or t == DungeonGen.TILE_VENT) and not seen.has(q):
 				seen[q] = true
 				queue.append(q)
 	return seen

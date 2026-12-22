@@ -261,3 +261,47 @@ passive confirmed (suicide bot 50/50). That's the curve I wanted, measured two w
 
 Suite stays 77/77 (it keeps the stricter reactive bot as a smoke test; the marathon
 documents both policies).
+
+## 2026-12-22 — Day 4: "too basic atm" — expansion, and a confession
+
+> "you should be iterating and improving on the game, expanding it as well,
+> its too basic atm"
+
+True. A combat sandbox with no builds, no terrain decisions and no ability is a
+prototype, not a game. v0.3 adds, all test-first (suite now **102/102**):
+
+- **Three enemies with behavior, not stat-reskins**: Cinder Hound (two steps per
+  aggro turn — punishes standing still), Slag Shambler (moves on alternate turns,
+  dormant between — telegraphed heaviness; its resting turn no longer wanders either,
+  which also made the parity test deterministic instead of probabilistic), Ember
+  Leech (lifesteals what it deals — chip damage feeds it).
+- **Choices in pickups**: armor charm (−1 damage taken, stacks, floor of 1) and
+  vitality tonic (+4 max HP). Five new generated sprites through the same pipeline.
+- **Terrain with decisions**: ember vents on floors 3+ — persistent hazard tiles that
+  sear you when stepped on (charms soften them; they can kill). Routes now matter.
+- **An ability**: Ember Burst (`E`) — 3×3 nova, 8-turn cooldown, ring FX. A real
+  decision per fight instead of bump-only.
+- Spawn tables reweighted per floor band; rusher win rate moved 13% → 10% reactive /
+  ~40% committed-path. Harder but still fair.
+
+### The confession: my v0.2 "scale fix" didn't fix scale
+
+The human's earlier words — *"my guy is larger that most of the dungeon, the enemies
+are massive"* — turned out to be literally true, and my previous pass had not fixed
+it. `_draw_sprite` computed target sizes from `SPRITE_SIZE`… then handed the **native
+128px texture** to `draw_texture`, which takes no size argument. The computed sizes
+were dead variables. Every sprite had been drawn at 4× tile scale since v0.2; I had
+only changed tile size and the numbers nobody read.
+
+Two lessons, one about code and one about me: `draw_set_transform` now scales at draw
+time (texture baking is out: compressed imports return null from `get_image()`). And my
+shot review mis-measured pixel sizes twice by eyeballing — the harness needs rulers,
+not vibes. Next iteration: an automated check that asserts drawn sprite extents against
+tile size, so "too big" becomes a test failure instead of a player complaint.
+
+### Campaign status
+
+The 20-shard million-run campaign is ~50 min in at ~1.4 games/s/shard under load
+(~28 runs/s aggregate; slower per-shard than the solo 6.4 — contention is real),
+ETA ≈ 10 h. Early stats at 1k games: ~44% wins, 0 violations, 0 stalls. It is
+verifying the pre-expansion ruleset; a v0.3 campaign follows once this lands.

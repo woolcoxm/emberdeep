@@ -23,7 +23,8 @@ const SHOT_MOVES: Array[Vector2i] = [
 
 const SPRITE_SIZE := {
 	"player": 30.0, "rat": 22.0, "acolyte": 30.0, "wraith": 32.0,
-	"guardian": 40.0, "potion": 20.0, "amulet": 24.0, "shrine": 28.0,
+	"hound": 26.0, "shambler": 34.0, "leech": 24.0, "guardian": 40.0,
+	"potion": 20.0, "amulet": 24.0, "charm": 22.0, "tonic": 22.0, "shrine": 28.0,
 }
 
 const COL_BG := Color8(10, 8, 14)
@@ -39,6 +40,9 @@ const COL_ENEMY := {
 	"rat": Color8(176, 133, 104),
 	"acolyte": Color8(255, 107, 74),
 	"wraith": Color8(155, 123, 255),
+	"hound": Color8(255, 120, 50),
+	"shambler": Color8(150, 150, 160),
+	"leech": Color8(200, 60, 60),
 	"guardian": Color8(255, 210, 62),
 }
 
@@ -51,6 +55,7 @@ var _cam := Vector2.ZERO
 # fx visual state (presentation-only; the core just emits events)
 var _floats: Array[Dictionary] = []
 var _corpses: Array[Dictionary] = []
+var _rings: Array[Dictionary] = []
 var _flashes := {}            # enemy id -> expiry (msec)
 var _player_flash_until := 0
 var _shake := 0.0
@@ -140,6 +145,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			acted = game.drink_potion()
 		KEY_PERIOD:
 			acted = game.wait_turn()
+		KEY_E:
+			acted = game.use_burst()
 		KEY_ENTER, KEY_KP_ENTER:
 			acted = game.descend()
 		KEY_R:
@@ -171,6 +178,11 @@ func _process(delta: float) -> void:
 		if now - int(c["born"]) < 450:
 			kept_corpses.append(c)
 	_corpses = kept_corpses
+	var kept_rings: Array[Dictionary] = []
+	for r in _rings:
+		if now - int(r["born"]) < 350:
+			kept_rings.append(r)
+	_rings = kept_rings
 	_shake = maxf(0.0, _shake - delta * 22.0)
 	queue_redraw()
 
@@ -191,8 +203,10 @@ func _handle_fx(ev: Dictionary, now: int) -> void:
 		"heal":
 			_add_float(Vector2(int(ev["x"]), int(ev["y"])), "+%d" % int(ev["amount"]), COL_HP_OK, now)
 		"pickup":
-			var label := "potion!" if ev["kind"] == "potion" else "amulet!"
+			var label := "potion!" if ev["kind"] == "potion" else str(ev["kind"]) + "!"
 			_add_float(Vector2(int(ev["x"]), int(ev["y"])), label, COL_AMULET, now)
+		"burst":
+			_rings.append({"pos": Vector2(int(ev["x"]) * TILE + TILE * 0.5, int(ev["y"]) * TILE + TILE * 0.5), "born": now})
 		_:
 			pass  # floor_change / game_over / win: the message log and overlays cover them
 
@@ -258,6 +272,11 @@ func _draw() -> void:
 				var sx := px.x + fmod(j * 977.0, 16.0)
 				var sy := px.y + fmod(j * 613.0, 16.0)
 				draw_rect(Rect2(Vector2(sx, sy), Vector2(2.0, 2.0)), col * 0.7, true)
+			# vents: dark crack with a pulsing ember core
+			if t == DungeonGenScript.TILE_VENT and game.is_tile_visible(x, y):
+				var vpulse := 0.6 + 0.4 * sin(float(now) / 220.0 + float(x * 3 + y))
+				draw_rect(Rect2(px + Vector2(TILE * 0.25, TILE * 0.25), Vector2(TILE * 0.5, TILE * 0.5)), Color8(30, 12, 8), true)
+				draw_rect(Rect2(px + Vector2(TILE * 0.4, TILE * 0.4), Vector2(TILE * 0.2, TILE * 0.2)), Color(vpulse, 0.45 * vpulse, 0.1 * vpulse, 1.0), true)
 			# stairs: pulsing step glyph
 			if t == DungeonGenScript.TILE_STAIRS and game.is_tile_visible(x, y):
 				var pulse := 0.7 + 0.3 * sin(float(now) / 260.0)
@@ -279,7 +298,9 @@ func _draw() -> void:
 		var iy: int = int(it["y"])
 		if not game.is_tile_visible(ix, iy):
 			continue
-		var kind := "potion" if it["kind"] == "potion" else "amulet"
+		var kind := str(it["kind"])
+		if not SPRITE_SIZE.has(kind):
+			kind = "potion"
 		var bob_i := sin(float(now) / 400.0 + float(ix + iy)) * 1.5
 		_draw_sprite(kind, ix, iy, Color.WHITE, bob_i)
 
@@ -331,6 +352,13 @@ func _draw() -> void:
 		var mpos := Vector2(game.player.x * TILE + TILE * 0.5 - 256.0, game.player.y * TILE + TILE * 0.5 - 256.0) - _cam
 		draw_texture(_light_mask_tex, mpos, Color(1, 1, 1, flick))
 
+	# --- ember burst rings ---
+	for r in _rings:
+		var rage := clampf(float(now - int(r["born"])) / 350.0, 0.0, 1.0)
+		var rs := TILE * (1.0 + rage * 2.5)
+		var rc := Color(1.0, 0.55, 0.15, 0.8 * (1.0 - rage))
+		draw_rect(Rect2(Vector2(r["pos"].x - rs * 0.5, r["pos"].y - rs * 0.5) - _cam, Vector2(rs, rs)), rc, false)
+
 	# --- floating combat text ---
 	for f in _floats:
 		var fage := clampf(float(now - int(f["born"])) / 900.0, 0.0, 1.0)
@@ -352,9 +380,15 @@ func _draw_sprite(kind: String, tx: int, ty: int, mod: Color, y_off: float = 0.0
 	var cx := tx * TILE + TILE * 0.5 - _cam.x
 	var bottom := ty * TILE + TILE - TILE * 0.12 - _cam.y + y_off
 	if tex != null:
-		var th := size_f
-		var tw := float(tex.get_width()) / float(tex.get_height()) * th
-		draw_texture(tex, Vector2(cx - tw * 0.5, bottom - th), mod)
+		# Scale via transform: draw_texture itself takes no size argument.
+		# (Baking the scale into the texture is not an option: compressed
+		# imports return null from get_image().)
+		var s := size_f / float(tex.get_height())
+		var tw := float(tex.get_width()) * s
+		var th := float(tex.get_height()) * s
+		draw_set_transform(Vector2(cx, bottom), 0.0, Vector2(s, s))
+		draw_texture(tex, Vector2(-float(tex.get_width()) * 0.5, -float(tex.get_height())), mod)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 	else:
 		var fb: Color = COL_ENEMY.get(kind, COL_AMULET)
 		if kind == "player":
@@ -380,6 +414,8 @@ func _draw_hud(vp: Vector2, now: int) -> void:
 	draw_string(_font, Vector2(344, 22), "Floor %d/%d" % [game.floor_num, RogueGameScript.MAX_FLOOR], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 16, Color.WHITE)
 	draw_string(_font, Vector2(460, 22), "Turn %d" % game.turn, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 16, Color.WHITE)
 	draw_string(_font, Vector2(556, 22), "Potions %d · Amulets %d · Dmg %d" % [game.potions, game.amulets, game.player_attack_damage()], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 15, Color.WHITE)
+	var burst_label := "Burst ready" if game.burst_cd == 0 else "Burst in %d" % game.burst_cd
+	draw_string(_font, Vector2(806, 22), burst_label, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 14, COL_STAIRS if game.burst_cd == 0 else Color8(150, 140, 160))
 	draw_string(_font, Vector2(vp.x - 260, 22), "Seed %d" % game.seed_value, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 13, Color8(160, 150, 170))
 
 	# message log panel
@@ -439,23 +475,28 @@ func _shot_tick() -> void:
 		56:
 			_capture("03_combat")
 		60:
-			_setup_hint_shot()
+			_setup_vents_shot()
 		66:
-			_capture("04_stairs_hint")
+			_capture("04_vents")
 		70:
+			_setup_hint_shot()
+		76:
+			_capture("05_stairs_hint")
+		80:
 			_setup_death_shot()
-		78:
-			_capture("05_death")
-		82:
+		86:
+			_capture("06_death")
+		90:
 			game = RogueGameScript.new(_shot_seed)
 			game.won = true
 			game.game_over = true
 			_floats.clear()
 			_corpses.clear()
+			_rings.clear()
 			_flashes.clear()
-		88:
-			_capture("06_win")
-		94:
+		96:
+			_capture("07_win")
+		102:
 			get_tree().quit()
 
 
@@ -467,6 +508,7 @@ func _capture(tag: String) -> void:
 
 
 func _setup_combat_shot() -> void:
+	_clear_fx()
 	if game.enemies.is_empty():
 		return
 	var target = game.enemies[0]
@@ -485,13 +527,47 @@ func _setup_combat_shot() -> void:
 	game.try_move(signi(target.x - game.player.x), signi(target.y - game.player.y))
 
 
+func _setup_vents_shot() -> void:
+	# debug-only: jump to a floor with vents and stand next to one
+	_clear_fx()
+	game._build_floor(3)
+	for y in range(game.map_h):
+		var found := false
+		for x in range(game.map_w):
+			if game.tile_at(x, y) == DungeonGenScript.TILE_VENT:
+				for d in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0)]:
+					var px2: int = x + d.x
+					var py2: int = y + d.y
+					if game.is_walkable(px2, py2):
+						game.player.x = px2
+						game.player.y = py2
+						found = true
+						break
+				if found:
+					break
+		if found:
+			break
+	game._update_visibility()
+
+
+func _clear_fx() -> void:
+	_floats.clear()
+	_corpses.clear()
+	_rings.clear()
+	_flashes.clear()
+	_player_flash_until = 0
+	_shake = 0.0
+
+
 func _setup_hint_shot() -> void:
+	_clear_fx()
 	game.player.x = game.stairs_pos.x
 	game.player.y = game.stairs_pos.y
 	game.on_stairs = true
 
 
 func _setup_death_shot() -> void:
+	_clear_fx()
 	if game.enemies.is_empty():
 		return
 	var e = game.enemies[0]
